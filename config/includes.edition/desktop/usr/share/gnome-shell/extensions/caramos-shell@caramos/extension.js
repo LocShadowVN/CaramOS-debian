@@ -198,6 +198,23 @@ class DockAlignToggle extends QuickSettings.QuickToggle {
             this.subtitle = this.checked ? 'Căn trái' : 'Căn giữa';
         });
     }
+
+    syncFromDtp(dtpSettings) {
+        try {
+            if (!dtpSettings || !settingsHasKey(dtpSettings, 'panel-element-positions')) return;
+            const raw = dtpSettings.get_string('panel-element-positions');
+            if (!raw || !raw.trim().startsWith('{')) return;
+            const parsed = JSON.parse(raw);
+            const firstArr = Object.values(parsed)[0];
+            if (!Array.isArray(firstArr)) return;
+            const tb = firstArr.find(e => e && e.element === 'taskbar');
+            const isLeft = tb && tb.position === 'stackedTL';
+            this.checked = Boolean(isLeft);
+            this.subtitle = isLeft ? 'Căn trái' : 'Căn giữa';
+        } catch {
+            // Bỏ qua nếu JSON panel-element-positions không hợp lệ
+        }
+    }
 });
 
 const CaramQuickSettingsIndicator = GObject.registerClass(
@@ -481,11 +498,21 @@ export default class CaramOSShellExtension extends Extension {
             // Bỏ qua nếu JSON panel-positions không hợp lệ
         }
         try {
-            if (settingsHasKey(this._dtpSettings, 'panel-size')) {
-                isCompact = this._dtpSettings.get_int('panel-size') <= 38;
+            let size = 0;
+            if (settingsHasKey(this._dtpSettings, 'panel-sizes')) {
+                const rawSizes = this._dtpSettings.get_string('panel-sizes');
+                if (rawSizes && rawSizes.trim().startsWith('{')) {
+                    const parsed = JSON.parse(rawSizes);
+                    const firstVal = Object.values(parsed)[0];
+                    if (typeof firstVal === 'number') size = firstVal;
+                }
             }
+            if (!size && settingsHasKey(this._dtpSettings, 'panel-size')) {
+                size = this._dtpSettings.get_int('panel-size');
+            }
+            isCompact = size > 0 && size <= 38;
         } catch {
-            // Bỏ qua nếu không đọc được panel-size
+            // Bỏ qua nếu không đọc được panel-sizes/panel-size
         }
         try {
             if (settingsHasKey(this._dtpSettings, 'panel-top-bottom-margins')) {
@@ -556,10 +583,12 @@ export default class CaramOSShellExtension extends Extension {
         }
         if (this._dtpSettings && settingsHasKey(this._dtpSettings, 'panel-element-positions')) {
             this._connect(this._dtpSettings, 'changed::panel-element-positions', () => {
+                this._quickIndicator?._toggle?.syncFromDtp(this._dtpSettings);
                 this._scheduleIslandSync();
             });
+            this._quickIndicator?._toggle?.syncFromDtp(this._dtpSettings);
         }
-        for (const key of ['panel-positions', 'panel-position', 'panel-size', 'panel-top-bottom-margins']) {
+        for (const key of ['panel-positions', 'panel-position', 'panel-sizes', 'panel-size', 'panel-top-bottom-margins']) {
             if (this._dtpSettings && settingsHasKey(this._dtpSettings, key)) {
                 this._connect(this._dtpSettings, `changed::${key}`, () => {
                     this._syncPanelLayoutClasses();
@@ -568,6 +597,7 @@ export default class CaramOSShellExtension extends Extension {
             }
         }
         this._syncPanelLayoutClasses();
+        this._initAccentStylesheetWatch();
 
         this._scheduleIslandSync();
         for (const delayMs of [400, 1200, 3000, 5500]) {
@@ -581,7 +611,55 @@ export default class CaramOSShellExtension extends Extension {
         }
     }
 
+    _initAccentStylesheetWatch() {
+        try {
+            const path = GLib.build_filenamev([GLib.get_home_dir(), '.config', 'caramos', 'shell-accent.css']);
+            this._accentFile = Gio.File.new_for_path(path);
+            this._reloadAccentStylesheet();
+            this._accentMonitor = this._accentFile.monitor_file(Gio.FileMonitorFlags.NONE, null);
+            this._connect(this._accentMonitor, 'changed', () => this._reloadAccentStylesheet());
+        } catch {
+            this._accentFile = null;
+            this._accentMonitor = null;
+        }
+    }
+
+    _reloadAccentStylesheet() {
+        try {
+            const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+            if (!theme || !this._accentFile) return;
+            if (this._loadedAccentFile) {
+                try {
+                    theme.unload_stylesheet(this._loadedAccentFile);
+                } catch {
+                    // Đã gỡ trước đó
+                }
+                this._loadedAccentFile = null;
+            }
+            if (this._accentFile.query_exists(null)) {
+                theme.load_stylesheet(this._accentFile);
+                this._loadedAccentFile = this._accentFile;
+            }
+        } catch {
+            // Không chặn enable() nếu CSS nhấn chưa sẵn sàng
+        }
+    }
+
     disable() {
+        if (this._accentMonitor) {
+            this._accentMonitor.cancel();
+            this._accentMonitor = null;
+        }
+        if (this._loadedAccentFile) {
+            try {
+                const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+                theme?.unload_stylesheet(this._loadedAccentFile);
+            } catch {
+                // Bỏ qua khi tắt phiên
+            }
+            this._loadedAccentFile = null;
+        }
+        this._accentFile = null;
         if (this._idleSyncId) {
             GLib.Source.remove(this._idleSyncId);
             this._idleSyncId = 0;

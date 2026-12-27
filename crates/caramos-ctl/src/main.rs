@@ -2162,12 +2162,14 @@ impl IsoBuildPipeline {
             let ok = if self.config.edition.is_graphical() {
                 let lotus_ok =
                     install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
-                install_ghostty_in_chroot(
-                    &self.rootfs_dir,
-                    &self.config.suite,
-                    &self.config.arch,
-                    writer,
-                )?;
+                if self.config.edition == Edition::Desktop {
+                    install_ghostty_in_chroot(
+                        &self.rootfs_dir,
+                        &self.config.suite,
+                        &self.config.arch,
+                        writer,
+                    )?;
+                }
                 caramos_assets::install_caramos_desktop_assets(
                     &self.rootfs_dir,
                     self.config.edition,
@@ -2387,6 +2389,8 @@ impl IsoBuildPipeline {
                     "ufw.service",
                     "fail2ban.service",
                     "cockpit.socket",
+                    "podman.socket",
+                    "unattended-upgrades.service",
                     "caramos-server-firstboot.service",
                 ],
             };
@@ -2456,22 +2460,26 @@ impl IsoBuildPipeline {
                     "etc/xdg/fcitx5",
                     "etc/xdg/mimeapps.list",
                     "etc/profile.d/caramos-fcitx5.sh",
-                    "usr/share/applications",
+                    "etc/profile.d/caramos-terminal-sudo.sh",
                     "usr/share/backgrounds",
                     "usr/share/caramos/templates",
                     "usr/share/cups",
-                    "usr/share/glib-2.0",
                     "usr/share/gnome-background-properties",
                     "usr/share/gnome-shell",
                     "usr/share/icons/Tela-circle",
                     "usr/share/icons/hicolor",
                     "usr/share/pixmaps",
                     "usr/share/plymouth",
-                    "usr/share/polkit-1",
+                    "usr/share/polkit-1/actions/org.caramos.policy",
                     "usr/share/themes",
                     "usr/lib/systemd/system/caramos-canon-capt-setup.service",
                     "usr/lib/systemd/system/caramos-lotus-users.service",
-                    "usr/lib/systemd/user",
+                    "usr/lib/systemd/user/caramos-daily-wallpaper.service",
+                    "usr/lib/systemd/user/caramos-daily-wallpaper.timer",
+                    "usr/lib/systemd/user/caramos-driver-check-hotplug.service",
+                    "usr/lib/systemd/user/caramos-help-refresh.service",
+                    "usr/lib/systemd/user/caramos-help-refresh.timer",
+                    "usr/lib/systemd/user/caramos-sound-level.service",
                     "usr/lib/udev/rules.d/71-caramos-capt-printers.rules",
                     "usr/lib/udev/rules.d/72-caramos-canon-capt.rules",
                     "usr/lib/udev/rules.d/90-caramos-backlight.rules",
@@ -2481,6 +2489,30 @@ impl IsoBuildPipeline {
                         let _ = fs::remove_dir_all(&p);
                     } else if p.exists() {
                         let _ = fs::remove_file(&p);
+                    }
+                }
+                // Chỉ xóa tệp CaramOS bên trong thư mục hệ thống dùng chung (GIỮ NGUYÊN tệp Debian của Cockpit/Podman/Polkit/systemd)
+                for (dir_rel, prefix) in [
+                    ("usr/share/applications", "caramos-"),
+                    (
+                        "usr/share/glib-2.0/schemas",
+                        "net.vietnamlinuxfamily.caramos",
+                    ),
+                    ("usr/share/glib-2.0/schemas", "99_caramos"),
+                ] {
+                    let dir = self.rootfs_dir.join(dir_rel);
+                    if let Ok(rd) = fs::read_dir(&dir) {
+                        for entry in rd.flatten() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if name.starts_with(prefix) {
+                                let ep = entry.path();
+                                if ep.is_dir() {
+                                    let _ = fs::remove_dir_all(&ep);
+                                } else {
+                                    let _ = fs::remove_file(&ep);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2894,6 +2926,29 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                         source: e,
                     })?;
                 }
+                // Cấy mặc định dconf local.d để `dconf update` sinh /etc/dconf/db/local (diệt cảnh báo dconf-WARNING)
+                let edu_dconf_dir = self.rootfs_dir.join("etc/dconf/db/local.d");
+                let _ = fs::create_dir_all(&edu_dconf_dir);
+                let edu_dconf_body = "\
+[org/gnome/desktop/interface]
+color-scheme='prefer-light'
+gtk-theme='Cinnamon-Delight'
+icon-theme='Tela-circle-light'
+cursor-theme='Bibata-Modern-Classic'
+font-name='Be Vietnam Pro 10'
+monospace-font-name='DejaVu Sans Mono 10'
+
+[org/nemo/desktop]
+show-desktop-icons=true
+computer-icon-visible=false
+home-icon-visible=false
+trash-icon-visible=false
+volumes-visible=false
+";
+                let _ = atomic_write_file(
+                    &edu_dconf_dir.join("99-caramos-education-defaults"),
+                    edu_dconf_body.as_bytes(),
+                );
                 // Cấy sẵn cấu hình panel (docklike-2.rc, whiskermenu-1.rc) vào /etc/skel để Live user & user mới có icon dock ngay
                 let panel_src = self.rootfs_dir.join("etc/xdg/caramos-xfce/xfce4/panel");
                 let panel_skel = self.rootfs_dir.join("etc/skel/.config/xfce4/panel");
@@ -2911,10 +2966,13 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                     }
                 }
                 // Nhúng trực tiếp nội dung CSS 3 cụm đảo nổi vào cuối gtk-3.0/gtk.css (GTK3 bỏ qua @import sau ruleset)
+                // Kèm dự phòng Arc/Arc-Dark nếu Cinnamon-Delight không tải được từ GitHub lúc dựng ISO.
                 let marker = "/* CARAMOS-XFCE-ISLANDS */";
                 for (theme_name, css_file) in [
                     ("Cinnamon-Delight", "panel-islands.css"),
                     ("Cinnamon-Delight-Dark", "panel-islands-dark.css"),
+                    ("Arc", "panel-islands.css"),
+                    ("Arc-Dark", "panel-islands-dark.css"),
                 ] {
                     let gtk_css = self
                         .rootfs_dir
@@ -2999,7 +3057,15 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
         } else {
             "boot=live components username=user hostname=caramos-server locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us"
         };
-        let compat_cmdline = "boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us nomodeset";
+        let compat_cmdline = format!(
+            "{} nomodeset",
+            base_cmdline.replace(" quiet splash", "").trim()
+        );
+        let compat_label = if self.config.edition.is_graphical() {
+            "Đồ họa tương thích (nomodeset)"
+        } else {
+            "Khởi động tương thích (nomodeset)"
+        };
 
         match self.config.bootloader {
             Bootloader::Grub => {
@@ -3061,7 +3127,7 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                          linux /live/vmlinuz {cmd}\n\
                          initrd /live/initrd.img\n\
                      }}\n\n\
-                     menuentry \"CaramOS {v} ({ed}) — Đồ họa tương thích (nomodeset)\" {{\n\
+                     menuentry \"CaramOS {v} ({ed}) — {compat_label}\" {{\n\
                          echo -e '\\n  Đang nạp CaramOS {v} (chế độ tương thích)...'\n\
                          linux /live/vmlinuz {compat}\n\
                          initrd /live/initrd.img\n\
@@ -3075,6 +3141,7 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                     ed = ed_label,
                     cmd = base_cmdline,
                     compat = compat_cmdline,
+                    compat_label = compat_label,
                 );
                 atomic_write_file(&grub_dir.join("grub.cfg"), grub_cfg.as_bytes())?;
             }

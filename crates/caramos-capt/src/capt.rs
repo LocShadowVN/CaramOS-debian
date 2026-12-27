@@ -590,6 +590,33 @@ impl CaptState {
         }
     }
 
+    fn command_multi(&mut self, p: &[u8], depth: u8) {
+        const MAX_MULTI_DEPTH: u8 = 4;
+        if depth >= MAX_MULTI_DEPTH {
+            self.log("H>D", "dropped deeply nested 0xD0A9 packet");
+            return;
+        }
+        let mut off = 0usize;
+        while off + 4 <= p.len() {
+            let Some(c) = read_u16_le(p, off) else {
+                break;
+            };
+            let Some(s) = read_u16_le(p, off + 2) else {
+                break;
+            };
+            let s_usize = usize::from(s);
+            if s_usize < 4 || off + s_usize > p.len() {
+                break;
+            }
+            if c == 0xD0A9 {
+                self.command_multi(&p[off + 4..off + s_usize], depth.saturating_add(1));
+            } else {
+                self.command(c, &p[off + 4..off + s_usize]);
+            }
+            off += s_usize;
+        }
+    }
+
     pub fn command(&mut self, cmd: u16, p: &[u8]) {
         let name = command_name(cmd);
         if cmd != 0xC0A0 {
@@ -606,21 +633,7 @@ impl CaptState {
         }
         match cmd {
             0xD0A9 => {
-                let mut off = 0usize;
-                while off + 4 <= p.len() {
-                    let Some(c) = read_u16_le(p, off) else {
-                        break;
-                    };
-                    let Some(s) = read_u16_le(p, off + 2) else {
-                        break;
-                    };
-                    let s_usize = usize::from(s);
-                    if s_usize < 4 || off + s_usize > p.len() {
-                        break;
-                    }
-                    self.command(c, &p[off + 4..off + s_usize]);
-                    off += s_usize;
-                }
+                self.command_multi(p, 0);
                 return;
             }
             0xD0A0 => {
@@ -761,5 +774,29 @@ impl CaptState {
             }
         };
         self.enqueue_reply(cmd, &payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_packet_caps_recursion_depth() {
+        let mut st = CaptState::new(CaptConfig::default());
+        let mut pkt = vec![0u8; 0];
+        for _ in 0..8 {
+            let inner_len = (pkt.len() + 4) as u16;
+            let mut next = Vec::with_capacity(inner_len as usize);
+            next.extend_from_slice(&0xD0A9u16.to_le_bytes());
+            next.extend_from_slice(&inner_len.to_le_bytes());
+            next.extend_from_slice(&pkt);
+            pkt = next;
+        }
+        st.command(0xD0A9, &pkt);
+        assert!(st
+            .logs
+            .iter()
+            .any(|l| l.text.contains("dropped deeply nested")));
     }
 }

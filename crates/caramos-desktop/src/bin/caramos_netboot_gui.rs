@@ -494,7 +494,7 @@ fn build_gui(app: &adw::Application) {
                 running.stop_async();
             }
             btn.set_sensitive(false);
-            sb.set_sensitive(true);
+            sb.set_sensitive(false);
             sl.set_text("Trạng thái: Đang dừng máy chủ LAN...");
         });
     }

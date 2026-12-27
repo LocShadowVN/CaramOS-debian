@@ -770,6 +770,9 @@ pub fn apply_wallpaper(de: DesktopKind, path: &Path) -> Result<(), String> {
             xfconf_set_prop("xfce4-desktop", &style_prop, "int", "5");
             xfconf_set_prop("xfce4-desktop", &cycle_prop, "bool", "false");
         }
+        if run_quiet("pgrep", &["-x", "xfdesktop"]) {
+            let _ = run_quiet("xfdesktop", &["--reload"]);
+        }
     }
     Ok(())
 }
@@ -788,10 +791,20 @@ pub fn read_panel_and_window_state_for(de: DesktopKind) -> PanelAndWindowState {
         .map(|s| s.trim().eq_ignore_ascii_case("left"))
         .unwrap_or(false);
 
-    let panel_size = dconf_read("/org/gnome/shell/extensions/dash-to-panel/panel-size")
-        .and_then(|s| parse_gvariant_i32(&s))
+    let panel_size = if de == DesktopKind::Xfce {
+        run_stdout(
+            "xfconf-query",
+            &["-c", "xfce4-panel", "-p", "/panels/panel-2/size"],
+        )
+        .and_then(|s| s.trim().parse::<i32>().ok())
         .map(|v| v.clamp(34, 60))
-        .unwrap_or(44);
+        .unwrap_or(48)
+    } else {
+        dconf_read("/org/gnome/shell/extensions/dash-to-panel/panel-size")
+            .and_then(|s| parse_gvariant_i32(&s))
+            .map(|v| v.clamp(34, 60))
+            .unwrap_or(44)
+    };
 
     let clock_show_seconds = match de {
         DesktopKind::Xfce => run_stdout(
@@ -907,7 +920,18 @@ pub fn set_panel_align_left(want_left: bool) -> bool {
 pub fn set_panel_size(size: i32) {
     let clamped = size.clamp(34, 60);
     let size_s = clamped.to_string();
-    let map_s = format!("'{{\"0\":{}}}'", clamped);
+    let existing = dconf_read("/org/gnome/shell/extensions/dash-to-panel/panel-sizes");
+    let trimmed = existing.as_deref().unwrap_or("").trim().trim_matches('\'');
+    let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
+        .unwrap_or_default();
+    map.insert("0".to_string(), serde_json::json!(clamped));
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for k in keys {
+        map.insert(k, serde_json::json!(clamped));
+    }
+    let json = serde_json::to_string(&serde_json::Value::Object(map))
+        .unwrap_or_else(|_| format!("{{\"0\":{}}}", clamped));
+    let map_s = format!("'{}'", json);
     let _ = dconf_write(
         "/org/gnome/shell/extensions/dash-to-panel/panel-size",
         &size_s,

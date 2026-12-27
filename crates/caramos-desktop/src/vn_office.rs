@@ -142,6 +142,14 @@ pub fn register_opensc_in_firefox_profiles(home: &Path) -> Pkcs11RegisterReport 
             continue;
         }
         let dbdir = format!("sql:{}", canon_profile.display());
+        if profile.join(".parentlock").exists() || profile.join("lock").exists() {
+            report.failed.push((
+                profile,
+                "Firefox đang chạy và khóa hồ sơ (NSS). Hãy đóng Firefox hoàn toàn rồi bấm lại."
+                    .to_string(),
+            ));
+            continue;
+        }
         let list_out = Command::new("modutil")
             .args(["-dbdir", &dbdir, "-list"])
             .env("LC_ALL", "C")
@@ -731,76 +739,56 @@ pub fn vni_to_unicode(input: &str) -> String {
 
 /// Tự động nhận diện bảng mã tiếng Việt (`Unicode`, `TCVN3`, `VNI-Windows`).
 pub fn detect_vietnamese_encoding(input: &str) -> VnEncoding {
+    // TCVN3 và VNI-Windows thuần 8-bit (<= U+00FF): thấy bất kỳ ký tự Unicode tiếng Việt mở rộng
+    // nào (> 0xFF) thì chắc chắn 100% là Unicode — tránh làm hỏng chữ chuẩn như "hóa học" / "mùa".
+    if input.chars().any(|c| {
+        ('\u{1EA0}'..='\u{1EF9}').contains(&c)
+            || matches!(
+                c,
+                'đ' | 'Đ' | 'ă' | 'Ă' | 'ĩ' | 'Ĩ' | 'ũ' | 'Ũ' | 'ơ' | 'Ơ' | 'ư' | 'Ư'
+            )
+    }) {
+        return VnEncoding::Unicode;
+    }
+
     let chars: Vec<char> = input.chars().collect();
-    let mut uni_score = 0i32;
     let mut tcvn_score = 0i32;
     let mut vni_score = 0i32;
+    let mut has_vni_marker = false;
 
     let mut i = 0usize;
     while let Some(&c) = chars.get(i) {
-        if ('\u{1EA0}'..='\u{1EF9}').contains(&c)
-            || matches!(c, 'đ' | 'Đ' | 'ă' | 'Ă' | 'ơ' | 'Ơ' | 'ư' | 'Ư')
-        {
-            uni_score = uni_score.saturating_add(4);
+        if matches!(
+            c,
+            'ø' | 'Ø' | 'û' | 'Û' | 'ï' | 'Ï' | 'ñ' | 'Ñ' | 'ö' | 'Ö' | 'æ' | 'Æ' | 'î' | 'Î'
+        ) {
+            has_vni_marker = true;
+            vni_score = vni_score.saturating_add(4);
         }
         if let Some(&next) = chars.get(i.saturating_add(1)) {
-            if vni_pair_to_unicode(c, next).is_some() {
+            let is_common_unicode_digraph = matches!(
+                (c, next),
+                ('o' | 'O', 'à' | 'á' | 'ã' | 'À' | 'Á' | 'Ã') | ('u' | 'U', 'à' | 'á' | 'À' | 'Á')
+            );
+            if !is_common_unicode_digraph && vni_pair_to_unicode(c, next).is_some() {
                 vni_score = vni_score.saturating_add(5);
                 i = i.saturating_add(2);
                 continue;
             }
         }
-        if matches!(c, 'ñ' | 'Ñ' | 'ö' | 'Ö' | 'î' | 'Î' | 'æ' | 'Æ') {
-            vni_score = vni_score.saturating_add(3);
-        }
+        // Chỉ chấm điểm các byte ĐẶC TRƯNG của TCVN3 (loại bỏ nguyên âm Unicode Latin-1 hợp lệ như àáâãèéêìíòóôõùúý)
         if matches!(
             c,
-            '\u{00A1}'
-                | '\u{00A2}'
-                | '\u{00A3}'
-                | '\u{00A4}'
-                | '\u{00A5}'
-                | '\u{00A6}'
-                | '\u{00A7}'
-                | '\u{00A8}'
-                | '\u{00A9}'
-                | '\u{00AA}'
-                | '\u{00AB}'
-                | '\u{00AC}'
-                | '\u{00AD}'
-                | '\u{00AE}'
-                | '\u{00B5}'
-                | '\u{00B6}'
-                | '\u{00B7}'
-                | '\u{00B8}'
-                | '\u{00B9}'
-                | '\u{00BB}'
-                | '\u{00BC}'
-                | '\u{00BD}'
-                | '\u{00BE}'
-                | '\u{00C6}'
-                | '\u{00C7}'
-                | '\u{00C8}'
-                | '\u{00C9}'
-                | '\u{00CA}'
-                | '\u{00CB}'
-                | '\u{00D0}'
-                | '\u{00D1}'
-                | '\u{00D2}'
-                | '\u{00D3}'
-                | '\u{00D4}'
-                | '\u{00D5}'
-                | '\u{00D6}'
-                | '\u{00DE}'
-                | '\u{00DF}'
+            '\u{00A1}'..='\u{00AE}'
+                | '\u{00B5}'..='\u{00B9}'
+                | '\u{00BB}'..='\u{00BE}'
+                | '\u{00C6}'..='\u{00CB}'
+                | '\u{00D0}'..='\u{00D6}'
+                | '\u{00DE}'..='\u{00DF}'
                 | '\u{00E5}'
-                | '\u{00EA}'
                 | '\u{00EB}'
                 | '\u{00EF}'
-                | '\u{00F5}'
                 | '\u{00F8}'
-                | '\u{00F9}'
-                | '\u{00FA}'
                 | '\u{00FB}'
                 | '\u{00FC}'
                 | '\u{00FE}'
@@ -810,9 +798,9 @@ pub fn detect_vietnamese_encoding(input: &str) -> VnEncoding {
         i = i.saturating_add(1);
     }
 
-    if vni_score > tcvn_score && vni_score >= uni_score && vni_score > 0 {
+    if (has_vni_marker || vni_score >= 10) && vni_score > tcvn_score {
         VnEncoding::VniWindows
-    } else if tcvn_score > uni_score && tcvn_score > 0 {
+    } else if tcvn_score >= 3 && tcvn_score > vni_score {
         VnEncoding::Tcvn3
     } else {
         VnEncoding::Unicode
@@ -903,4 +891,307 @@ pub fn convert_text_file_to_unicode(
     tmp.persist(&dst)
         .map_err(|e| format!("Không lưu được tệp đích '{}': {}", dst.display(), e.error))?;
     Ok((dst, enc))
+}
+
+fn unescape_xml_text(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_legacy_vn_font_name(name: &str) -> Option<VnEncoding> {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(".vn") {
+        Some(VnEncoding::Tcvn3)
+    } else if lower.starts_with("vni-") || lower.starts_with("vni ") {
+        Some(VnEncoding::VniWindows)
+    } else {
+        None
+    }
+}
+
+fn rewrite_xml_text_elements(
+    xml: &str,
+    open_tag: &str,
+    close_tag: &str,
+    mode: VnConvertMode,
+) -> (String, usize) {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut converted_runs = 0usize;
+    while let Some(pos) = rest.find(open_tag) {
+        let Some(before) = rest.get(..pos) else { break };
+        out.push_str(before);
+        let Some(after_open_start) = rest.get(pos..) else {
+            break;
+        };
+        let Some(gt_rel) = after_open_start.find('>') else {
+            out.push_str(after_open_start);
+            return (out, converted_runs);
+        };
+        let Some(tag_head) = after_open_start.get(..=gt_rel) else {
+            break;
+        };
+        // Đảm bảo đúng tên thẻ (theo sau là '>' hoặc khoảng trắng) và không phải thẻ tự đóng `<w:t/>`
+        let next_ch = tag_head.chars().nth(open_tag.chars().count());
+        if !matches!(next_ch, Some('>' | ' ')) || tag_head.ends_with("/>") {
+            out.push_str(tag_head);
+            rest = after_open_start.get(gt_rel + 1..).unwrap_or("");
+            continue;
+        }
+        out.push_str(tag_head);
+        let Some(inner_start) = after_open_start.get(gt_rel + 1..) else {
+            break;
+        };
+        let Some(end_rel) = inner_start.find(close_tag) else {
+            out.push_str(inner_start);
+            return (out, converted_runs);
+        };
+        let raw_inner = inner_start.get(..end_rel).unwrap_or("");
+        let decoded = unescape_xml_text(raw_inner);
+        let (_, conv) = convert_vietnamese_text(&decoded, mode);
+        if conv != decoded {
+            converted_runs = converted_runs.saturating_add(1);
+        }
+        out.push_str(&escape_xml_text(&conv));
+        out.push_str(close_tag);
+        rest = inner_start.get(end_rel + close_tag.len()..).unwrap_or("");
+    }
+    out.push_str(rest);
+    (out, converted_runs)
+}
+
+fn normalize_legacy_font_attrs(xml: &str) -> (String, Option<VnEncoding>) {
+    let mut out = xml.to_string();
+    let mut detected: Option<VnEncoding> = None;
+    for attr in ["w:ascii=\"", "w:hAnsi=\"", "w:cs=\"", "val=\""] {
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(pos) = rest.find(attr) {
+            rebuilt.push_str(rest.get(..pos + attr.len()).unwrap_or(""));
+            let after = rest.get(pos + attr.len()..).unwrap_or("");
+            if let Some(q_end) = after.find('"') {
+                let font_val = after.get(..q_end).unwrap_or("");
+                if let Some(enc) = is_legacy_vn_font_name(font_val) {
+                    if detected.is_none() {
+                        detected = Some(enc);
+                    }
+                    rebuilt.push_str("Times New Roman\"");
+                } else {
+                    rebuilt.push_str(font_val);
+                    rebuilt.push('"');
+                }
+                rest = after.get(q_end + 1..).unwrap_or("");
+            } else {
+                rebuilt.push_str(after);
+                rest = "";
+            }
+        }
+        rebuilt.push_str(rest);
+        out = rebuilt;
+    }
+    (out, detected)
+}
+
+/// Chuyển mã nội dung XML của tệp Word `.docx` (giữ nguyên bảng, căn lề, chữ ký, NĐ30).
+pub fn convert_docx_xml(xml: &str, mode: VnConvertMode) -> (String, usize) {
+    let (norm_xml, font_enc) = normalize_legacy_font_attrs(xml);
+    let eff_mode = match (mode, font_enc) {
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::Tcvn3)) => VnConvertMode::Tcvn3ToUnicode,
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::VniWindows)) => VnConvertMode::VniToUnicode,
+        _ => mode,
+    };
+    rewrite_xml_text_elements(&norm_xml, "<w:t", "</w:t>", eff_mode)
+}
+
+/// Chuyển mã nội dung `xl/sharedStrings.xml` của bảng tính Excel `.xlsx`.
+pub fn convert_xlsx_shared_strings_xml(xml: &str, mode: VnConvertMode) -> (String, usize) {
+    rewrite_xml_text_elements(xml, "<t", "</t>", mode)
+}
+
+/// Chuyển mã tệp `.docx` / `.xlsx` ngoại tuyến (giữ nguyên định dạng), ghi sang `<stem>_unicode.<ext>`.
+pub fn convert_office_file_to_unicode(
+    src: &Path,
+    mode: VnConvertMode,
+) -> Result<(PathBuf, usize), String> {
+    let meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("Không kiểm tra được tệp '{}': {}", src.display(), e))?;
+    if !meta.file_type().is_file() {
+        return Err("Chỉ chấp nhận tệp .docx/.xlsx thông thường (từ chối symlink).".to_string());
+    }
+    if meta.len() > MAX_CONVERT_FILE_BYTES {
+        return Err("Tệp vượt quá giới hạn an toàn 16 MiB.".to_string());
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "docx" && ext != "xlsx" {
+        return Err("Chỉ hỗ trợ tệp Word (.docx) hoặc Excel (.xlsx).".to_string());
+    }
+
+    let stage = tempfile::tempdir().map_err(|e| format!("Không tạo thư mục tạm: {}", e))?;
+    let unzip_out = Command::new("unzip")
+        .args([
+            "-q",
+            "-o",
+            "--",
+            &src.to_string_lossy(),
+            "-d",
+            &stage.path().to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cần cài `unzip` để đọc tệp .{}: {}", ext, e))?;
+    if !unzip_out.status.success() {
+        return Err(format!(
+            "Giải nén tệp .{} thất bại: {}",
+            ext,
+            String::from_utf8_lossy(&unzip_out.stderr).trim()
+        ));
+    }
+
+    let mut total_runs = 0usize;
+    let mut xml_targets: Vec<PathBuf> = Vec::new();
+    if ext == "docx" {
+        let word_dir = stage.path().join("word");
+        if let Ok(rd) = fs::read_dir(&word_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "document.xml"
+                    || name == "styles.xml"
+                    || (name.starts_with("header") && name.ends_with(".xml"))
+                    || (name.starts_with("footer") && name.ends_with(".xml"))
+                {
+                    xml_targets.push(entry.path());
+                }
+            }
+        }
+    } else {
+        for rel in ["xl/sharedStrings.xml", "xl/styles.xml"] {
+            let p = stage.path().join(rel);
+            if p.is_file() {
+                xml_targets.push(p);
+            }
+        }
+    }
+
+    for p in xml_targets {
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let (updated, count) = if ext == "docx" {
+                convert_docx_xml(&raw, mode)
+            } else if p.file_name().is_some_and(|n| n == "styles.xml") {
+                (normalize_legacy_font_attrs(&raw).0, 0)
+            } else {
+                convert_xlsx_shared_strings_xml(&raw, mode)
+            };
+            if count > 0 || updated != raw {
+                fs::write(&p, updated.as_bytes())
+                    .map_err(|e| format!("Ghi '{}' thất bại: {}", p.display(), e))?;
+                total_runs = total_runs.saturating_add(count);
+            }
+        }
+    }
+
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("van-ban");
+    let suffix = match mode {
+        VnConvertMode::UnicodeToTcvn3 => "tcvn3",
+        _ => "unicode",
+    };
+    let mut dst = parent.join(format!("{}_{}.{}", stem, suffix, ext));
+    let mut counter = 1u32;
+    while fs::symlink_metadata(&dst).is_ok() {
+        dst = parent.join(format!("{}_{}_{}.{}", stem, suffix, counter, ext));
+        counter = counter.saturating_add(1);
+        if counter > 999 {
+            return Err("Quá nhiều tệp trùng tên trong thư mục đích.".to_string());
+        }
+    }
+
+    let tmp_zip = parent.join(format!(".caramos-ooxml-{}.{}", std::process::id(), ext));
+    let zip_ok = Command::new("zip")
+        .current_dir(stage.path())
+        .args(["-qr", "--", &tmp_zip.to_string_lossy(), "."])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let pack_ok = zip_ok
+        || Command::new("bsdtar")
+            .current_dir(stage.path())
+            .args(["-a", "-cf", &tmp_zip.to_string_lossy(), "."])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !pack_ok || !tmp_zip.is_file() {
+        let _ = fs::remove_file(&tmp_zip);
+        return Err(
+            "Đóng gói lại tệp .docx/.xlsx thất bại (cần gói `zip` hoặc `libarchive-tools`)."
+                .to_string(),
+        );
+    }
+    fs::rename(&tmp_zip, &dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp_zip);
+        format!("Không lưu được '{}': {}", dst.display(), e)
+    })?;
+    Ok((dst, total_runs))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pure_unicode_vietnamese_never_corrupted_by_auto_detect() {
+        for sample in [
+            "hóa học",
+            "kế toán",
+            "toàn bộ",
+            "tòa án",
+            "hòa bình",
+            "Chú ý: tên cũ",
+            "mùa xuân",
+            "lên đường",
+        ] {
+            let (enc, out) = convert_vietnamese_text(sample, VnConvertMode::AutoToUnicode);
+            assert_eq!(enc, VnEncoding::Unicode, "sai bảng mã với '{}'", sample);
+            assert_eq!(out, sample, "bị hỏng chữ Unicode '{}'", sample);
+        }
+    }
+
+    #[test]
+    fn docx_and_xlsx_xml_converters_preserve_structure_and_entities() {
+        let docx = r#"<w:r><w:rPr><w:rFonts w:ascii=".VnTime" w:hAnsi=".VnTime"/></w:rPr><w:t>Hµ Néi &amp; TP.HCM</w:t></w:r>"#;
+        let (out_docx, count) = convert_docx_xml(docx, VnConvertMode::AutoToUnicode);
+        assert!(count >= 1);
+        assert!(out_docx.contains("w:ascii=\"Times New Roman\""));
+        assert!(out_docx.contains("Hà Nội &amp; TP.HCM"));
+
+        let xlsx = r#"<sst><si><t>Céng hßa</t></si></sst>"#;
+        let (out_xlsx, xc) = convert_xlsx_shared_strings_xml(xlsx, VnConvertMode::Tcvn3ToUnicode);
+        assert_eq!(xc, 1);
+        assert!(out_xlsx.contains("Cộng hòa"));
+    }
 }

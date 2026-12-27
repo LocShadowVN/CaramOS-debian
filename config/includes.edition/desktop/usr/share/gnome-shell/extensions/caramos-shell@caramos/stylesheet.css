@@ -303,32 +303,6 @@
   padding: 0 4px;
 }
 
-/* Chế độ thanh tràn viền (Windows / Unity, margins = 0): nền liền mạch không bo góc hở */
-#panel.caramos-panel-fullbar.dashtopanelMainPanel {
-  background-color: rgba(34, 28, 36, 0.92);
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-#panel.caramos-panel-fullbar.caramos-island-light.dashtopanelMainPanel {
-  background-color: rgba(248, 245, 238, 0.94);
-  border-top: 1px solid rgba(31, 79, 50, 0.16);
-}
-
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .caramos-left-pill,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-menu-button,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel .show-apps,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #dashtopanelScrollview,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel .caramos-right-seg,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelRight.caramos-right-seg,
-#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelCenter.caramos-right-seg {
-  background-color: transparent;
-  border-width: 0;
-  border-radius: 0;
-  box-shadow: none;
-  margin: 0;
-}
-
 /* Chế độ thanh dọc (Unity LEFT / RIGHT): xoay lề, padding và bo góc theo trục dọc */
 #panel.caramos-panel-vertical.dashtopanelMainPanel #dashtopanelScrollview {
   margin: 6px 0;
@@ -358,4 +332,40 @@
   border-radius: 0 0 999px 999px;
   padding-right: 0;
   padding-bottom: 6px;
+}
+
+/* Chế độ thanh tràn viền (Windows / Unity, margins = 0) đặt SAU vertical để luôn reset viền/bo góc */
+#panel.caramos-panel-fullbar.dashtopanelMainPanel {
+  background-color: rgba(34, 28, 36, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+#panel.caramos-panel-fullbar.caramos-island-light.dashtopanelMainPanel {
+  background-color: rgba(248, 245, 238, 0.94);
+  border-top: 1px solid rgba(31, 79, 50, 0.16);
+}
+
+#panel.caramos-panel-fullbar.caramos-panel-vertical.dashtopanelMainPanel {
+  border-top-width: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+#panel.caramos-panel-fullbar.caramos-panel-vertical.caramos-island-light.dashtopanelMainPanel {
+  border-top-width: 0;
+  border-right: 1px solid rgba(31, 79, 50, 0.16);
+}
+
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .caramos-left-pill,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-menu-button,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel .show-apps,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #dashtopanelScrollview,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel .caramos-right-seg,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelRight.caramos-right-seg,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelCenter.caramos-right-seg {
+  background-color: transparent;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
 }

@@ -116,15 +116,26 @@ fn simulates_three_edition_testing_dry_run_and_isolation() {
                     "etc/lightdm",
                     "etc/dconf",
                     "etc/skel/.face",
+                    "etc/profile.d/caramos-terminal-sudo.sh",
                     "usr/share/gnome-shell",
                     "usr/share/themes",
-                    "usr/share/applications",
+                    "usr/share/polkit-1/actions/org.caramos.policy",
                 ] {
                     assert!(
                         !rootfs.join(forbidden).exists(),
                         "bản Server không được chứa '{}'",
                         forbidden
                     );
+                }
+                if let Ok(rd) = fs::read_dir(rootfs.join("usr/share/applications")) {
+                    for entry in rd.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        assert!(
+                            !name.starts_with("caramos-"),
+                            "bản Server không được chứa desktop entry CaramOS '{}'",
+                            name
+                        );
+                    }
                 }
             }
             _ => unreachable!(),

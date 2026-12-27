@@ -27,14 +27,18 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use thiserror::Error;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const LIVE_MEDIUM_DIR: &str = "/run/live/medium/live";
+const MAX_HTTP_WORKERS: usize = 32;
 
 #[derive(Debug, Error)]
 enum NetbootError {
@@ -209,7 +213,7 @@ fn render_boot_ipxe(
          echo   CaramOS LAN PXE/iPXE Installer — {base}\n\
          echo ========================================================\n\
          set base {base}\n\
-         kernel ${{base}}/live/vmlinuz boot=live components fetch=${{base}}/live/filesystem.squashfs username=user hostname={prefix}pxe locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us caramos.lab.config=${{base}}/lab-config.json{freeze} quiet splash initrd=initrd.img\n\
+         kernel ${{base}}/live/vmlinuz boot=live components fetch=${{base}}/live/filesystem.squashfs username=user hostname={prefix}${{mac:hexraw}} locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us caramos.lab.config=${{base}}/lab-config.json{freeze} quiet splash initrd=initrd.img\n\
          initrd ${{base}}/live/initrd.img\n\
          boot\n",
         base = base,
@@ -233,12 +237,17 @@ fn render_dnsmasq_proxy_conf(
          dhcp-range={ip},proxy\n\
          enable-tftp\n\
          tftp-root={tftp}\n\
-         # Nhận diện client đã chạy iPXE để nạp ngay kịch bản HTTP boot.ipxe\n\
+         # Nhận diện kiến trúc & client đã chạy iPXE (tránh xung đột pxe-service / dhcp-boot)\n\
+         dhcp-match=set:efi-x86_64,option:client-arch,7\n\
+         dhcp-match=set:efi-bc,option:client-arch,9\n\
+         dhcp-match=set:bios,option:client-arch,0\n\
          dhcp-userclass=set:ipxe,iPXE\n\
          dhcp-boot=tag:ipxe,http://{ip}:{port}/boot.ipxe\n\
-         # Máy Legacy BIOS PXE -> nạp undionly.kpxe\n\
+         dhcp-boot=tag:!ipxe,tag:bios,undionly.kpxe\n\
+         dhcp-boot=tag:!ipxe,tag:efi-x86_64,ipxe.efi\n\
+         dhcp-boot=tag:!ipxe,tag:efi-bc,ipxe.efi\n\
+         pxe-prompt=\"CaramOS LAN Install\",0\n\
          pxe-service=tag:!ipxe,x86PC,\"CaramOS LAN Install (BIOS)\",undionly.kpxe\n\
-         # Máy UEFI x86_64 PXE -> nạp ipxe.efi\n\
          pxe-service=tag:!ipxe,X86-64_EFI,\"CaramOS LAN Install (UEFI)\",ipxe.efi\n\
          pxe-service=tag:!ipxe,BC_EFI,\"CaramOS LAN Install (UEFI)\",ipxe.efi\n",
         iface = iface,
@@ -292,6 +301,51 @@ fn locate_pxe_deps() -> Result<BootloaderDeps, NetbootError> {
     })
 }
 
+struct IsoMountGuard(Option<PathBuf>);
+
+impl Drop for IsoMountGuard {
+    fn drop(&mut self) {
+        if let Some(mnt) = self.0.take() {
+            let _ = Command::new("umount")
+                .env("PATH", SYS_PATH)
+                .args(["--", &mnt.to_string_lossy()])
+                .status();
+            let _ = fs::remove_dir(&mnt);
+        }
+    }
+}
+
+fn try_mount_iso_readonly(iso_path: &Path, mnt_dir: &Path) -> Option<IsoMountGuard> {
+    if !iso_path.is_file() {
+        return None;
+    }
+    fs::create_dir_all(mnt_dir).ok()?;
+    let ok = Command::new("mount")
+        .env("PATH", SYS_PATH)
+        .args([
+            "-o",
+            "loop,ro",
+            "--",
+            &iso_path.to_string_lossy(),
+            &mnt_dir.to_string_lossy(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && mnt_dir.join("live/filesystem.squashfs").is_file() {
+        Some(IsoMountGuard(Some(mnt_dir.to_path_buf())))
+    } else {
+        if ok {
+            let _ = Command::new("umount")
+                .env("PATH", SYS_PATH)
+                .args(["--", &mnt_dir.to_string_lossy()])
+                .status();
+        }
+        None
+    }
+}
+
 fn extract_live_from_iso(iso_path: &Path, dst_live_dir: &Path) -> Result<(), NetbootError> {
     if !iso_path.is_file() {
         return Err(NetbootError::InvalidInput(format!(
@@ -304,7 +358,7 @@ fn extract_live_from_iso(iso_path: &Path, dst_live_dir: &Path) -> Result<(), Net
         source: e,
     })?;
 
-    // Ưu tiên `bsdtar` (không cần loop mount), dự phòng `mount -o loop,ro`
+    // Dự phòng `bsdtar` (thêm `--` chặn option injection nếu đường dẫn bắt đầu bằng `-`)
     if Path::new("/usr/bin/bsdtar").is_file() {
         let iso_s = iso_path.to_string_lossy().to_string();
         let parent = dst_live_dir.parent().unwrap_or(dst_live_dir);
@@ -312,10 +366,11 @@ fn extract_live_from_iso(iso_path: &Path, dst_live_dir: &Path) -> Result<(), Net
         let out = Command::new("/usr/bin/bsdtar")
             .env("PATH", SYS_PATH)
             .args([
-                "-xf",
-                &iso_s,
                 "-C",
                 &parent_s,
+                "-xf",
+                &iso_s,
+                "--",
                 "live/vmlinuz",
                 "live/initrd.img",
                 "live/filesystem.squashfs",
@@ -342,7 +397,7 @@ fn extract_live_from_iso(iso_path: &Path, dst_live_dir: &Path) -> Result<(), Net
     let mnt_s = mnt.path().to_string_lossy().to_string();
     let mount_out = Command::new("mount")
         .env("PATH", SYS_PATH)
-        .args(["-o", "loop,ro", &iso_s, &mnt_s])
+        .args(["-o", "loop,ro", "--", &iso_s, &mnt_s])
         .output()
         .map_err(|e| NetbootError::Io {
             context: "Gắn ISO bằng mount -o loop,ro".to_string(),
@@ -772,6 +827,12 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         context: "Tạo thư mục TFTP".to_string(),
         source: e,
     })?;
+    #[cfg(unix)]
+    {
+        // dnsmasq hạ quyền xuống user `nobody` nên work/tftp bắt buộc mode 0755 (tránh Permission denied)
+        let _ = fs::set_permissions(work.path(), fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(&tftp_root, fs::Permissions::from_mode(0o755));
+    }
 
     let boot_ipxe = render_boot_ipxe(&chosen_iface.ipv4, port, &prefix, auto_freeze);
     let dnsmasq_conf =
@@ -794,6 +855,7 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
     }
 
     let deps = locate_pxe_deps()?;
+    let mut _iso_guard: Option<IsoMountGuard> = None;
     let live_dir = if from_live {
         let p = PathBuf::from(LIVE_MEDIUM_DIR);
         if !p.join("filesystem.squashfs").is_file() {
@@ -804,24 +866,37 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         }
         p
     } else if let Some(ref iso) = iso_arg {
-        let extracted_live = work.path().join("live");
-        println!(
-            "▶ Đang chuẩn bị tệp khởi động từ ISO '{}'...",
-            iso.display()
-        );
-        extract_live_from_iso(iso, &extracted_live)?;
-        extracted_live
+        // Ưu tiên gắn trực tiếp ISO chỉ-đọc (0 byte chép vào /tmp tmpfs trên máy 2-4 GB RAM)
+        let mnt_dir = work.path().join("iso-mnt");
+        if let Some(guard) = try_mount_iso_readonly(iso, &mnt_dir) {
+            println!(
+                "▶ Đã gắn trực tiếp ISO chỉ-đọc '{}' (không tốn RAM /tmp).",
+                iso.display()
+            );
+            _iso_guard = Some(guard);
+            mnt_dir.join("live")
+        } else {
+            let extracted_live = work.path().join("live");
+            println!(
+                "▶ Đang chuẩn bị tệp khởi động từ ISO '{}'...",
+                iso.display()
+            );
+            extract_live_from_iso(iso, &extracted_live)?;
+            extracted_live
+        }
     } else {
         return Err(NetbootError::InvalidInput(
             "Hãy truyền `--iso <đường-dẫn.iso>` hoặc `--from-live`.".to_string(),
         ));
     };
 
-    fs::copy(&deps.bios_kpxe, tftp_root.join("undionly.kpxe")).map_err(|e| NetbootError::Io {
+    let bios_dst = tftp_root.join("undionly.kpxe");
+    let uefi_dst = tftp_root.join("ipxe.efi");
+    fs::copy(&deps.bios_kpxe, &bios_dst).map_err(|e| NetbootError::Io {
         context: "Chép undionly.kpxe vào TFTP".to_string(),
         source: e,
     })?;
-    fs::copy(&deps.uefi_efi, tftp_root.join("ipxe.efi")).map_err(|e| NetbootError::Io {
+    fs::copy(&deps.uefi_efi, &uefi_dst).map_err(|e| NetbootError::Io {
         context: "Chép ipxe.efi vào TFTP".to_string(),
         source: e,
     })?;
@@ -831,6 +906,12 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         context: "Ghi cấu hình dnsmasq".to_string(),
         source: e,
     })?;
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(&bios_dst, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&uefi_dst, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o644));
+    }
 
     let bind_addr: SocketAddr = format!("0.0.0.0:{}", port)
         .parse()
@@ -900,6 +981,7 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         squashfs_downloads: AtomicU64::new(0),
     });
 
+    let active_workers = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Relaxed) {
         if let Some(ref mut proc_child) = child_guard.0 {
             if let Ok(Some(exit)) = proc_child.try_wait() {
@@ -911,8 +993,23 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                if active_workers.fetch_add(1, Ordering::Relaxed) >= MAX_HTTP_WORKERS {
+                    active_workers.fetch_sub(1, Ordering::Relaxed);
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
                 let c = Arc::clone(&ctx);
-                thread::spawn(move || handle_http_client(stream, c));
+                let workers = Arc::clone(&active_workers);
+                thread::spawn(move || {
+                    struct WorkerSlot(Arc<AtomicUsize>);
+                    impl Drop for WorkerSlot {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    }
+                    let _slot = WorkerSlot(workers);
+                    handle_http_client(stream, c);
+                });
             }
             Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50));
@@ -1018,7 +1115,7 @@ mod tests {
         let ipxe = render_boot_ipxe("192.168.1.10", 8088, "lab-", true);
         assert!(ipxe.starts_with("#!ipxe\n"));
         assert!(ipxe.contains("fetch=${base}/live/filesystem.squashfs"));
-        assert!(ipxe.contains("hostname=lab-pxe"));
+        assert!(ipxe.contains("hostname=lab-${mac:hexraw}"));
         assert!(ipxe.contains("caramos.lab.autofreeze=1"));
 
         let dns = render_dnsmasq_proxy_conf("enp3s0", "192.168.1.10", 8088, Path::new("/tmp/tftp"));

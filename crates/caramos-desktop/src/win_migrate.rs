@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::NamedTempFile;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const MAX_SCAN_DEPTH: usize = 32;
+const MAX_BOOKMARK_DEPTH: usize = 64;
 const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BOOKMARK_JSON_BYTES: u64 = 32 * 1024 * 1024;
+const O_NOFOLLOW_FLAG: i32 = 0x20000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockPartition {
@@ -421,9 +423,8 @@ pub fn mount_ntfs_readonly(device: &str) -> Result<PathBuf, String> {
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mounted = stdout
-        .split(" at ")
-        .nth(1)
-        .map(|s| s.trim().trim_end_matches('.'))
+        .split_once(" at ")
+        .map(|(_, tail)| tail.trim().trim_end_matches('.'))
         .filter(|s| s.starts_with('/'))
         .ok_or_else(|| {
             format!(
@@ -638,6 +639,18 @@ fn is_safe_bookmark_url(url: &str) -> bool {
 }
 
 fn emit_bookmark_node(node: &serde_json::Value, html: &mut String, count: &mut usize) {
+    emit_bookmark_node_bounded(node, html, count, 0);
+}
+
+fn emit_bookmark_node_bounded(
+    node: &serde_json::Value,
+    html: &mut String,
+    count: &mut usize,
+    depth: usize,
+) {
+    if depth > MAX_BOOKMARK_DEPTH {
+        return;
+    }
     let kind = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let name = node
         .get("name")
@@ -661,7 +674,7 @@ fn emit_bookmark_node(node: &serde_json::Value, html: &mut String, count: &mut u
         ));
         if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
             for child in children {
-                emit_bookmark_node(child, html, count);
+                emit_bookmark_node_bounded(child, html, count, depth.saturating_add(1));
             }
         }
         html.push_str("    </DL><p>\n");
@@ -738,9 +751,9 @@ pub fn scan_windows_profile_categories(
     summaries
 }
 
-fn non_clobber_dest_path(dst: &Path) -> PathBuf {
+fn non_clobber_dest_path(dst: &Path) -> io::Result<PathBuf> {
     if fs::symlink_metadata(dst).is_err() {
-        return dst.to_path_buf();
+        return Ok(dst.to_path_buf());
     }
     let parent = dst.parent().unwrap_or_else(|| Path::new("."));
     let stem = dst.file_stem().and_then(|s| s.to_str()).unwrap_or("tep");
@@ -752,55 +765,80 @@ fn non_clobber_dest_path(dst: &Path) -> PathBuf {
         };
         let candidate = parent.join(name);
         if fs::symlink_metadata(&candidate).is_err() {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    dst.to_path_buf()
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "Quá 999 tệp trùng tên trong thư mục đích",
+    ))
+}
+
+fn resolve_xdg_user_dir(
+    target_home: &Path,
+    xdg_key: &str,
+    vi_name: &str,
+    en_name: &str,
+) -> PathBuf {
+    if let Ok(out) = Command::new("xdg-user-dir")
+        .arg(xdg_key)
+        .env("HOME", target_home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p != target_home && p.is_absolute() && p.starts_with(target_home) {
+                return p;
+            }
+        }
+    }
+    let vi = target_home.join(vi_name);
+    if vi.is_dir() {
+        vi
+    } else {
+        target_home.join(en_name)
+    }
+}
+
+fn free_bytes_for_dir(dir: &Path) -> Option<u64> {
+    let probe = if dir.exists() {
+        dir
+    } else {
+        dir.parent().unwrap_or_else(|| Path::new("/"))
+    };
+    let out = Command::new("df")
+        .args(["-B1", "--output=avail", &probe.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .nth(1)
+        .and_then(|s| s.trim().parse::<u64>().ok())
 }
 
 fn category_destination_dir(target_home: &Path, cat: MigrateCategory) -> PathBuf {
     match cat {
         MigrateCategory::Documents => {
-            let vi = target_home.join("Tài liệu");
-            if vi.is_dir() {
-                vi
-            } else {
-                target_home.join("Documents")
-            }
+            resolve_xdg_user_dir(target_home, "DOCUMENTS", "Tài liệu", "Documents")
         }
         MigrateCategory::Pictures => {
-            let vi = target_home.join("Hình ảnh");
-            if vi.is_dir() {
-                vi
-            } else {
-                target_home.join("Pictures")
-            }
+            resolve_xdg_user_dir(target_home, "PICTURES", "Hình ảnh", "Pictures")
         }
         MigrateCategory::Desktop => {
-            let vi = target_home.join("Màn hình nền");
-            if vi.is_dir() {
-                vi
-            } else {
-                target_home.join("Desktop")
-            }
+            resolve_xdg_user_dir(target_home, "DESKTOP", "Màn hình nền", "Desktop")
         }
         MigrateCategory::Downloads => {
-            let vi = target_home.join("Tải về");
-            if vi.is_dir() {
-                vi
-            } else {
-                target_home.join("Downloads")
-            }
+            resolve_xdg_user_dir(target_home, "DOWNLOAD", "Tải về", "Downloads")
         }
-        MigrateCategory::Music => {
-            let vi = target_home.join("Nhạc");
-            if vi.is_dir() {
-                vi
-            } else {
-                target_home.join("Music")
-            }
-        }
-        MigrateCategory::Videos => target_home.join("Videos"),
+        MigrateCategory::Music => resolve_xdg_user_dir(target_home, "MUSIC", "Nhạc", "Music"),
+        MigrateCategory::Videos => resolve_xdg_user_dir(target_home, "VIDEOS", "Video", "Videos"),
         MigrateCategory::ZaloFiles => {
             category_destination_dir(target_home, MigrateCategory::Documents)
                 .join("Zalo Received Files")
@@ -810,6 +848,14 @@ fn category_destination_dir(target_home: &Path, cat: MigrateCategory) -> PathBuf
             category_destination_dir(target_home, MigrateCategory::Desktop)
         }
     }
+}
+
+fn open_readonly_nofollow(path: &Path) -> io::Result<File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(O_NOFOLLOW_FLAG);
+    opts.open(path)
 }
 
 pub fn copy_selected_categories<F>(
@@ -824,7 +870,10 @@ where
     F: FnMut(MigrateProgress),
 {
     let mut result = MigrateResult::default();
+    let has_zalo = categories.contains(&MigrateCategory::ZaloFiles);
+    let mut seen_srcs: HashSet<PathBuf> = HashSet::new();
     let mut work: Vec<(MigrateCategory, PathBuf, PathBuf, u64)> = Vec::new();
+    let mut total_planned_bytes = 0u64;
     let mut want_bookmarks = false;
     for &cat in categories {
         if cat == MigrateCategory::BrowserBookmarks {
@@ -832,7 +881,30 @@ where
             continue;
         }
         for (src, rel, sz) in collect_category_files(win_root, user_dir, cat) {
+            // Tránh chép trùng `Documents/Zalo Received Files` khi người dùng chọn cả Documents & ZaloFiles
+            if has_zalo
+                && cat == MigrateCategory::Documents
+                && rel.starts_with("Zalo Received Files")
+            {
+                continue;
+            }
+            if !seen_srcs.insert(src.clone()) {
+                continue;
+            }
+            total_planned_bytes = total_planned_bytes.saturating_add(sz);
             work.push((cat, src, rel, sz));
+        }
+    }
+
+    if let Some(avail) = free_bytes_for_dir(target_home) {
+        let reserve = 128 * 1024 * 1024u64;
+        if total_planned_bytes > 0 && avail < total_planned_bytes.saturating_add(reserve) {
+            result.errors.push(format!(
+                "Không đủ dung lượng đĩa trống (cần ~{} MiB + dự phòng 128 MiB, hiện còn {} MiB).",
+                total_planned_bytes / (1024 * 1024),
+                avail / (1024 * 1024)
+            ));
+            return result;
         }
     }
 
@@ -842,7 +914,7 @@ where
     for (cat, src, rel, sz) in work {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
-            return result;
+            break;
         }
         let dest_root = category_destination_dir(target_home, cat);
         let raw_dst = dest_root.join(&rel);
@@ -873,7 +945,7 @@ where
 
         if cat == MigrateCategory::WindowsFonts {
             let mut magic = [0u8; 4];
-            let valid_font = File::open(&src)
+            let valid_font = open_readonly_nofollow(&src)
                 .and_then(|mut f| f.read_exact(&mut magic))
                 .map(|()| is_valid_font_magic(&magic))
                 .unwrap_or(false);
@@ -884,19 +956,45 @@ where
             }
         }
 
-        let final_dst = non_clobber_dest_path(&raw_dst);
+        let final_dst = match non_clobber_dest_path(&raw_dst) {
+            Ok(p) => p,
+            Err(e) => {
+                result
+                    .errors
+                    .push(format!("Lỗi đặt tên đích '{}': {}", raw_dst.display(), e));
+                done_files = done_files.saturating_add(1);
+                continue;
+            }
+        };
         let copy_res = (|| -> io::Result<u64> {
-            let mut reader = File::open(&src)?;
+            let mut reader = open_readonly_nofollow(&src)?;
             let parent = final_dst.parent().unwrap_or_else(|| Path::new("."));
             let mut tmp = NamedTempFile::new_in(parent)?;
-            let copied = io::copy(&mut reader, tmp.as_file_mut())?;
+            let mut buf = [0u8; 64 * 1024];
+            let mut copied = 0u64;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Đã hủy sao chép",
+                    ));
+                }
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                if let Some(chunk) = buf.get(..n) {
+                    tmp.as_file_mut().write_all(chunk)?;
+                    copied = copied.saturating_add(n as u64);
+                }
+            }
             #[cfg(unix)]
             {
                 let _ = tmp
                     .as_file()
                     .set_permissions(fs::Permissions::from_mode(0o644));
             }
-            tmp.persist(&final_dst).map_err(|e| e.error)?;
+            tmp.persist_noclobber(&final_dst).map_err(|e| e.error)?;
             Ok(copied)
         })();
 
@@ -907,6 +1005,10 @@ where
                 if cat == MigrateCategory::WindowsFonts {
                     result.fonts_installed = result.fonts_installed.saturating_add(1);
                 }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                result.cancelled = true;
+                break;
             }
             Err(e) => {
                 result
@@ -946,8 +1048,8 @@ where
                 } else {
                     target_home.to_path_buf()
                 };
-                let dst = non_clobber_dest_path(&out_dir.join("Dau-trang-tu-Windows.html"));
-                let write_res = (|| -> io::Result<()> {
+                let write_res = (|| -> io::Result<PathBuf> {
+                    let dst = non_clobber_dest_path(&out_dir.join("Dau-trang-tu-Windows.html"))?;
                     let mut tmp = NamedTempFile::new_in(&out_dir)?;
                     tmp.write_all(html.as_bytes())?;
                     #[cfg(unix)]
@@ -956,11 +1058,11 @@ where
                             .as_file()
                             .set_permissions(fs::Permissions::from_mode(0o644));
                     }
-                    tmp.persist(&dst).map_err(|e| e.error)?;
-                    Ok(())
+                    tmp.persist_noclobber(&dst).map_err(|e| e.error)?;
+                    Ok(dst)
                 })();
                 match write_res {
-                    Ok(()) => {
+                    Ok(dst) => {
                         result.copied_files = result.copied_files.saturating_add(1);
                         result.copied_bytes = result.copied_bytes.saturating_add(html.len() as u64);
                         result.bookmarks_output = Some(dst);

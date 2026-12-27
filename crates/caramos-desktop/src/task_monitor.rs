@@ -536,7 +536,22 @@ impl TelemetryCollector {
 
             let cmdline_raw = fs::read(proc_dir.join("cmdline")).unwrap_or_default();
             let cmdline = format_cmdline(&cmdline_raw);
-            let is_kernel = cmdline.is_empty() && parsed_status.vm_rss_kib == 0;
+            let is_kthread_field = status_raw
+                .lines()
+                .find_map(|l| l.strip_prefix("Kthread:"))
+                .map(|v| v.trim() == "1");
+            let ppid = status_raw
+                .lines()
+                .find_map(|l| l.strip_prefix("PPid:"))
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            let is_zombie = status_raw
+                .lines()
+                .find_map(|l| l.strip_prefix("State:"))
+                .is_some_and(|v| v.trim().starts_with('Z'));
+            let is_kernel = is_kthread_field.unwrap_or(pid == 2 || ppid == 2)
+                || (!is_zombie && cmdline.is_empty() && parsed_status.vm_rss_kib == 0);
+            let _ = parsed_stat.state;
 
             let pss_opt = if is_kernel {
                 None
@@ -621,10 +636,7 @@ impl TelemetryCollector {
             snap.temp_celsius = read_hwmon_temp_under(&drm_dev.join("hwmon"));
         }
 
-        if snap.busy_percent.is_none()
-            && self.static_hw.has_nvidia_smi
-            && self.static_hw.gpu_driver == "nvidia"
-        {
+        if snap.busy_percent.is_none() && self.static_hw.has_nvidia_smi {
             if let Ok(out) = Command::new("nvidia-smi")
                 .args([
                     "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
@@ -740,7 +752,10 @@ pub fn parse_meminfo(raw: &str) -> MemSnapshot {
         }
     }
 
-    let cached_total = buffers.saturating_add(cached).saturating_add(sreclaimable);
+    let reclaimable_cached = cached.saturating_sub(shmem);
+    let cached_total = buffers
+        .saturating_add(reclaimable_cached)
+        .saturating_add(sreclaimable);
     let avail = available.unwrap_or_else(|| free.saturating_add(cached_total).min(total));
     MemSnapshot {
         total_kib: total,
@@ -1702,12 +1717,12 @@ fn dir_size_bounded(root: &Path, max_entries: usize) -> u64 {
             if seen > max_entries {
                 return total;
             }
-            let Ok(meta) = item.metadata() else {
+            let Ok(meta) = fs::symlink_metadata(item.path()) else {
                 continue;
             };
-            if meta.is_file() {
+            if meta.file_type().is_file() {
                 total = total.saturating_add(meta.len());
-            } else if meta.is_dir() {
+            } else if meta.file_type().is_dir() {
                 stack.push(item.path());
             }
         }
@@ -1976,10 +1991,13 @@ fn probe_smart_summary(dev_name: &str) -> Option<String> {
         .output()
         .ok()?;
     let txt = String::from_utf8_lossy(&out.stdout);
-    if txt.contains("PASSED") || txt.contains("OK") {
-        Some("Tốt (SMART PASSED)".to_string())
-    } else if txt.contains("FAILED") {
+    let upper = txt.to_ascii_uppercase();
+    if upper.contains("NOT OK") || upper.contains("FAILED") {
         Some("Cảnh báo lỗi SMART".to_string())
+    } else if out.status.success()
+        && (upper.contains("PASSED") || upper.contains("HEALTH STATUS: OK"))
+    {
+        Some("Tốt (SMART PASSED)".to_string())
     } else {
         None
     }
@@ -2105,7 +2123,7 @@ SwapFree:        1536000 kB
         let m = parse_meminfo(raw);
         assert_eq!(m.total_kib, 4_096_000);
         assert_eq!(m.used_kib, 1_536_000);
-        assert_eq!(m.cached_kib, 1_100_000);
+        assert_eq!(m.cached_kib, 800_000);
         assert_eq!(m.swap_used_kib, 512_000);
         assert!((m.used_percent() - 37.5).abs() < 0.01);
 

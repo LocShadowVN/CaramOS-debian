@@ -360,7 +360,7 @@ pub(crate) fn rewrite_dtp_json_map(
 
 pub(crate) fn gnome_look_panel_metrics(profile: &LookProfile) -> (i32, i32, &'static str) {
     match profile.preset_id.as_deref() {
-        Some("windows") | Some("unity") => (0, 0, "0.92"),
+        Some("windows") | Some("unity") => (0, 0, "0.0"),
         Some("hyprland") => (6, 10, "0.0"),
         _ => (8, 12, "0.0"),
     }
@@ -402,18 +402,6 @@ fn apply_gnome_look_panels(profile: &LookProfile, home: &Path) {
 
     let size = profile.panel_size.clamp(32, 64);
     set_panel_size(size);
-    let existing_sizes = read_cmd_stdout(
-        "dconf",
-        &[
-            "read",
-            "/org/gnome/shell/extensions/dash-to-panel/panel-sizes",
-        ],
-    );
-    let sizes_map = rewrite_dtp_json_map(existing_sizes.as_deref(), serde_json::json!(size));
-    dconf_write_raw(
-        "/org/gnome/shell/extensions/dash-to-panel/panel-sizes",
-        &sizes_map,
-    );
 
     let edge_str = match profile.panel_edge {
         PanelEdge::Bottom => "BOTTOM",
@@ -562,9 +550,37 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
             )
             .map(|s| s.trim() == "true")
             .unwrap_or(false);
+            let active_preset =
+                fs::read_to_string(user_home().join(".config/caramos/active-look.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| {
+                        v.get("preset_id")
+                            .and_then(|p| p.as_str())
+                            .map(ToString::to_string)
+                    })
+                    .or_else(|| {
+                        let tb = read_cmd_stdout(
+                        "dconf",
+                        &[
+                            "read",
+                            "/org/gnome/shell/extensions/dash-to-panel/panel-top-bottom-margins",
+                        ],
+                    )
+                    .and_then(|s| s.trim().parse::<i32>().ok());
+                        if tb == Some(0) {
+                            Some(if edge == PanelEdge::Left {
+                                "unity".to_string()
+                            } else {
+                                "windows".to_string()
+                            })
+                        } else {
+                            None
+                        }
+                    });
             (
                 edge,
-                None,
+                active_preset,
                 intellihide,
                 panel.ding_show_home || panel.ding_show_trash || panel.ding_show_volumes,
             )
@@ -851,11 +867,11 @@ mod tests {
 
         assert_eq!(
             gnome_look_panel_metrics(&preset_profile(LookPresetId::Windows, false)),
-            (0, 0, "0.92")
+            (0, 0, "0.0")
         );
         assert_eq!(
             gnome_look_panel_metrics(&preset_profile(LookPresetId::Unity, true)),
-            (0, 0, "0.92")
+            (0, 0, "0.0")
         );
         assert_eq!(
             gnome_look_panel_metrics(&preset_profile(LookPresetId::Hyprland, true)),

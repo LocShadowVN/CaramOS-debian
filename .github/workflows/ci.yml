@@ -46,26 +46,10 @@ jobs:
         with:
           components: rustfmt
 
-      - name: Auto-Format Rust Workspace (cargo fmt)
+      - name: Check Rust Workspace Formatting (cargo fmt --check)
         run: |
           set -euo pipefail
-          cargo fmt --all
-          if ! git diff --quiet -- '*.rs'; then
-            if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add -u -- '*.rs'
-              if ! git diff --cached --quiet; then
-                git commit -m "style: auto-format Rust code with rustfmt"
-                git push origin "HEAD:${GITHUB_REF_NAME}"
-                echo "Đã đẩy commit định dạng mã nguồn; lượt chạy mới sẽ kiểm định lại."
-                exit 0
-              fi
-            else
-              git diff --stat -- '*.rs'
-              exit 1
-            fi
-          fi
+          cargo fmt --all -- --check
 
       - name: Guard — Reject Tracked Binaries, Build Artifacts & Leftover Python in Git
         run: |
@@ -137,7 +121,7 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.2-testing.4" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.2-testing.6" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
@@ -149,21 +133,28 @@ jobs:
               for ed in desktop education server; do
                 WORK="/tmp/caramos-ci-${ed}"
                 mkdir -p "${WORK}"
+                EXTRA_STAGE=()
+                if [ "${ed}" = "server" ]; then
+                  EXTRA_STAGE=(--stage-bin /work/dist/trixie/caramos-server --stage-bin /work/dist/trixie/caramos-server-install --stage-bin /work/dist/trixie/caramos-netboot)
+                elif [ "${ed}" = "education" ]; then
+                  EXTRA_STAGE=(--stage-bin /work/dist/trixie/caramos-freeze --stage-bin /work/dist/trixie/caramos-netboot --stage-bin /work/dist/trixie/caramos-netboot-gui)
+                fi
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.2-testing.4" \
+                  --arch amd64 --version-str "0.1.2-testing.6" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
                   --stage-bin /work/dist/trixie/caramos-ctl \
                   --stage-bin /work/dist/trixie/caramos-ui \
+                  "${EXTRA_STAGE[@]}" \
                   --dry-run
                 test "$(tr -d "\n" < "${WORK}/rootfs/etc/caramos-edition")" = "${ed}"
               done
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.2-testing.4" \
+                --arch amd64 --version-str "0.1.2-testing.6" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -270,7 +261,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.2-testing.4"
+            VER="0.1.2-testing.6"
             CHANNEL="testing"
             IS_PRE="true"
           fi
@@ -323,7 +314,6 @@ jobs:
 
           for sub in \
             usr/share/caramos \
-            usr/share/polkit-1/actions/org.caramos.policy \
             usr/lib/systemd/system/caramos-boot-success.service \
             usr/lib/systemd/system/caramos-boot-success.timer \
             usr/lib/systemd/system/grub-common.service.d/caramos-boot-success.conf \
@@ -341,6 +331,10 @@ jobs:
               cp -L "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
+          if [ "${EDITION}" != "server" ] && [ -e "config/includes.chroot/usr/share/polkit-1/actions/org.caramos.policy" ]; then
+            mkdir -p "work/ota-stage/usr/share/polkit-1/actions"
+            cp -L "config/includes.chroot/usr/share/polkit-1/actions/org.caramos.policy" "work/ota-stage/usr/share/polkit-1/actions/org.caramos.policy"
+          fi
 
           # Đóng gói các cấu hình hệ thống mới hơn v0.1.0 vào usr/share/caramos/ota-sys/
           # để 100% tương thích ngược với trình cập nhật OTA từ v0.1.0..v0.1.2-testing.2.
@@ -348,13 +342,16 @@ jobs:
             etc/default/earlyoom \
             etc/modprobe.d/60-caramos-legacy-bios.conf \
             etc/sysctl.d/60-caramos-memory.conf \
-            etc/systemd/journald.conf.d/60-caramos-ram.conf \
-            etc/xdg/mimeapps.list; do
+            etc/systemd/journald.conf.d/60-caramos-ram.conf; do
             if [ -e "config/includes.chroot/${ota_sys_sub}" ]; then
               mkdir -p "work/ota-stage/usr/share/caramos/ota-sys/$(dirname "${ota_sys_sub}")"
               cp -L "config/includes.chroot/${ota_sys_sub}" "work/ota-stage/usr/share/caramos/ota-sys/${ota_sys_sub}"
             fi
           done
+          if [ "${EDITION}" != "server" ] && [ -e "config/includes.chroot/etc/xdg/mimeapps.list" ]; then
+            mkdir -p "work/ota-stage/usr/share/caramos/ota-sys/etc/xdg"
+            cp -L "config/includes.chroot/etc/xdg/mimeapps.list" "work/ota-stage/usr/share/caramos/ota-sys/etc/xdg/mimeapps.list"
+          fi
           if [ -e work/ota-stage/etc/skel/.face ]; then
             mkdir -p work/ota-stage/usr/share/caramos/ota-sys/etc/skel
             mv work/ota-stage/etc/skel/.face work/ota-stage/usr/share/caramos/ota-sys/etc/skel/.face
@@ -503,7 +500,7 @@ jobs:
             REL_LABEL="Testing"
           fi
           TAG_NOTES=$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" || true)
-          DEFAULT_NOTES="Phát hành đa phiên bản **CaramOS ${VER}** (Debian 13 Trixie + backend 100% Rust): Desktop (GNOME Wayland), Education (XFCE 3 đảo + Veyon) và Server (Headless + Cockpit + TUI Installer), kèm gói OTA riêng theo từng bản & SHA-256."
+          DEFAULT_NOTES="Phát hành đa phiên bản **CaramOS ${VER}** (Debian 13 Trixie + lõi Rust): Desktop (GNOME Wayland + Unified Accent + OOXML TCVN3/VNI), Education (XFCE 3 đảo + Đóng băng ổ cứng + Kho Bài tập + PXE Zero-Touch) và Server (Headless + Cockpit + TUI Installer + Security Audit + Headless OTA), kèm gói OTA riêng theo từng bản & SHA-256."
           NOTES_BODY="${TAG_NOTES:-$DEFAULT_NOTES}"
           ls -lh release-assets/
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then

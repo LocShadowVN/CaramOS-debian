@@ -68,6 +68,10 @@ mate-polkit
 gnome-keyring
 libpam-gnome-keyring
 dconf-cli
+dbus-x11
+gsettings-desktop-schemas
+glib-networking
+im-config
 libglib2.0-bin
 librsvg2-common
 libcanberra-pulse
@@ -117,6 +121,7 @@ ipp-usb
 avahi-daemon
 system-config-printer
 system-config-printer-udev
+cups-pk-helper
 printer-driver-gutenprint
 printer-driver-hpcups
 printer-driver-brlaser

@@ -78,7 +78,10 @@ pub(crate) fn parse_meminfo(raw: &str) -> MemInfo {
         }
     }
 
-    let cached_total = buffers.saturating_add(cached).saturating_add(sreclaimable);
+    let reclaimable_cached = cached.saturating_sub(shmem);
+    let cached_total = buffers
+        .saturating_add(reclaimable_cached)
+        .saturating_add(sreclaimable);
     let avail = available.unwrap_or_else(|| free.saturating_add(cached_total).min(total));
     MemInfo {
         total_kib: total,
@@ -365,7 +368,7 @@ SwapFree:        3584000 kB
         let m = parse_meminfo(raw);
         assert_eq!(m.total_kib, 4_096_000);
         assert_eq!(m.used_kib, 1_536_000);
-        assert_eq!(m.cached_kib, 2_000_000);
+        assert_eq!(m.cached_kib, 1_650_000);
         assert_eq!(m.shmem_kib, 350_000);
         assert_eq!(m.swap_used_kib, 512_000);
 

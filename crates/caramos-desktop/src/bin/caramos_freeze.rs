@@ -37,15 +37,19 @@ use std::rc::Rc;
 use std::thread;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const APP_ID: &str = "org.caramos.Freeze";
 const FREEZE_CONF_PATH: &str = "/etc/caramos-freeze.conf";
-const LOWER_MOUNT_PATH: &str = "/run/caramos-freeze-lower";
-const LOWER_CONF_PATH: &str = "/run/caramos-freeze-lower/etc/caramos-freeze.conf";
-const UPPER_BACKEND_PATH: &str = "/run/caramos-freeze-upper/.caramos-freeze-backend";
+const STATUS_PATH: &str = "/run/caramos-freeze.status";
+const NEXT_CONF_PATH: &str = "/run/caramos-freeze.next.conf";
+const LOWER_MOUNT_PATH: &str = "/run/caramos-freeze/lower";
+const LOWER_CONF_PATH: &str = "/run/caramos-freeze/lower/etc/caramos-freeze.conf";
+const LEGACY_LOWER_MOUNT_PATH: &str = "/run/caramos-freeze-lower";
+const LEGACY_LOWER_CONF_PATH: &str = "/run/caramos-freeze-lower/etc/caramos-freeze.conf";
+const LEGACY_UPPER_BACKEND_PATH: &str = "/run/caramos-freeze-upper/.caramos-freeze-backend";
 const SCRATCH_IMG_PATH: &str = "/var/lib/caramos-freeze/scratch.img";
-const LOWER_SCRATCH_IMG_PATH: &str = "/run/caramos-freeze-lower/var/lib/caramos-freeze/scratch.img";
+const LOWER_SCRATCH_IMG_PATH: &str = "/run/caramos-freeze/lower/var/lib/caramos-freeze/scratch.img";
 const INITRD_READY_MARKER: &str = "/var/lib/caramos-freeze.initrd-v2-ready";
 const DEFAULT_SCRATCH_LABEL: &str = "CARAMOS_SCRATCH";
 const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -124,6 +128,7 @@ pub struct FreezeConfig {
     pub tmpfs_size: String,
     pub disk_image_gb: u16,
     pub scratch_label: String,
+    pub persist_homework: bool,
 }
 
 impl Default for FreezeConfig {
@@ -134,6 +139,7 @@ impl Default for FreezeConfig {
             tmpfs_size: "50%".to_string(),
             disk_image_gb: 4,
             scratch_label: DEFAULT_SCRATCH_LABEL.to_string(),
+            persist_homework: false,
         }
     }
 }
@@ -228,6 +234,9 @@ fn parse_freeze_conf(raw: &str) -> FreezeConfig {
                         cfg.scratch_label = label;
                     }
                 }
+                "PERSIST_HOMEWORK" => {
+                    cfg.persist_homework = matches!(v.trim(), "1" | "true" | "yes" | "on");
+                }
                 _ => {}
             }
         }
@@ -241,12 +250,13 @@ fn parse_freeze_conf(raw: &str) -> FreezeConfig {
 
 fn render_freeze_conf(cfg: &FreezeConfig) -> String {
     format!(
-        "MODE={}\nBACKEND={}\nTMPFS_SIZE={}\nDISK_IMAGE_GB={}\nSCRATCH_LABEL={}\n",
+        "MODE={}\nBACKEND={}\nTMPFS_SIZE={}\nDISK_IMAGE_GB={}\nSCRATCH_LABEL={}\nPERSIST_HOMEWORK={}\n",
         cfg.mode.as_str(),
         cfg.backend.as_str(),
         cfg.tmpfs_size,
         cfg.disk_image_gb,
-        cfg.scratch_label
+        cfg.scratch_label,
+        if cfg.persist_homework { "1" } else { "0" }
     )
 }
 
@@ -284,7 +294,17 @@ fn detect_active_backend(overlay_active: bool, proc_mounts: &str) -> Option<Stri
     if !overlay_active {
         return None;
     }
-    if let Ok(raw) = fs::read_to_string(UPPER_BACKEND_PATH) {
+    if let Ok(raw) = fs::read_to_string(STATUS_PATH) {
+        for line in raw.lines() {
+            if let Some(val) = line.trim().strip_prefix("BACKEND=") {
+                let t = val.trim();
+                if matches!(t, "disk-partition" | "disk-image" | "tmpfs") {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(LEGACY_UPPER_BACKEND_PATH) {
         let trimmed = raw.trim();
         if matches!(trimmed, "disk-partition" | "disk-image" | "tmpfs") {
             return Some(trimmed.to_string());
@@ -307,14 +327,27 @@ fn active_backend_label_vi(backend: Option<&str>) -> &'static str {
     }
 }
 
+fn resolve_lower_mount_path() -> Option<&'static Path> {
+    if Path::new(LOWER_MOUNT_PATH).is_dir() {
+        Some(Path::new(LOWER_MOUNT_PATH))
+    } else if Path::new(LEGACY_LOWER_MOUNT_PATH).is_dir() {
+        Some(Path::new(LEGACY_LOWER_MOUNT_PATH))
+    } else {
+        None
+    }
+}
+
 fn detect_freeze_status() -> FreezeStatus {
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     let overlay_active = is_root_overlay_mounted(&mounts);
-    let lower_ready = Path::new(LOWER_MOUNT_PATH).is_dir();
 
-    // Đọc cấu hình từ phân vùng gốc thực (nếu đang đóng băng) để phản ánh đúng lần boot kế tiếp
-    let conf_path = if overlay_active && lower_ready && Path::new(LOWER_CONF_PATH).is_file() {
+    // Ưu tiên tệp /run/caramos-freeze.next.conf (0644) để GUI không cần quyền root vẫn đọc được
+    let conf_path = if overlay_active && Path::new(NEXT_CONF_PATH).is_file() {
+        Path::new(NEXT_CONF_PATH)
+    } else if overlay_active && Path::new(LOWER_CONF_PATH).is_file() {
         Path::new(LOWER_CONF_PATH)
+    } else if overlay_active && Path::new(LEGACY_LOWER_CONF_PATH).is_file() {
+        Path::new(LEGACY_LOWER_CONF_PATH)
     } else {
         Path::new(FREEZE_CONF_PATH)
     };
@@ -392,6 +425,11 @@ fn ensure_scratch_image(img_path: &Path, disk_image_gb: u16) -> Result<(), Caram
     }
     let required_free = u64::from(disk_image_gb.saturating_add(1)) * BYTES_PER_GIB;
     if let Some(avail) = available_bytes_for(img_path) {
+        #[cfg(unix)]
+        let existing_len = fs::metadata(img_path)
+            .map(|m| m.blocks().saturating_mul(512))
+            .unwrap_or(0);
+        #[cfg(not(unix))]
         let existing_len = fs::metadata(img_path).map(|m| m.len()).unwrap_or(0);
         if avail.saturating_add(existing_len) < required_free {
             return Err(CaramDesktopError::CommandFailed {
@@ -417,20 +455,29 @@ fn ensure_scratch_image(img_path: &Path, disk_image_gb: u16) -> Result<(), Caram
     if img_path.exists() {
         let _ = fs::remove_file(img_path);
     }
+    let target_s = target_bytes.to_string();
+    let img_s = img_path.to_string_lossy().to_string();
+    let prealloc_ok = Command::new("fallocate")
+        .env("PATH", SAFE_PATH)
+        .args(["-l", &target_s, &img_s])
+        .status()
+        .is_ok_and(|s| s.success());
     let file = OpenOptions::new()
         .create(true)
         .write(true)
-        .truncate(true)
+        .truncate(!prealloc_ok)
         .open(img_path)
         .map_err(|e| CaramDesktopError::Io {
             context: format!("Tạo tệp đệm '{}'", img_path.display()),
             source: e,
         })?;
-    file.set_len(target_bytes)
-        .map_err(|e| CaramDesktopError::Io {
-            context: format!("Cấp phát {} GB cho '{}'", disk_image_gb, img_path.display()),
-            source: e,
-        })?;
+    if !prealloc_ok {
+        file.set_len(target_bytes)
+            .map_err(|e| CaramDesktopError::Io {
+                context: format!("Cấp phát {} GB cho '{}'", disk_image_gb, img_path.display()),
+                source: e,
+            })?;
+    }
     #[cfg(unix)]
     {
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
@@ -466,6 +513,7 @@ fn apply_freeze_mode_privileged(
     backend: FreezeBackend,
     tmpfs_size: &str,
     disk_image_gb: u16,
+    persist_homework: bool,
     rebuild_initrd: bool,
 ) -> Result<(), CaramDesktopError> {
     if is_live_environment() {
@@ -487,6 +535,7 @@ fn apply_freeze_mode_privileged(
         tmpfs_size: valid_size,
         disk_image_gb: valid_disk_gb,
         scratch_label,
+        persist_homework,
     };
     let rendered = render_freeze_conf(&cfg);
     let need_scratch_img = mode != FreezeMode::Thawed
@@ -494,7 +543,7 @@ fn apply_freeze_mode_privileged(
         && !status.scratch_partition_present;
 
     if status.overlay_active {
-        if !Path::new(LOWER_MOUNT_PATH).is_dir() {
+        let Some(lower_mount) = resolve_lower_mount_path() else {
             return Err(CaramDesktopError::CommandFailed {
                 action: "Lưu cấu hình Đóng băng lên phân vùng gốc thực".to_string(),
                 detail: format!(
@@ -504,12 +553,26 @@ fn apply_freeze_mode_privileged(
                     LOWER_MOUNT_PATH
                 ),
             });
-        }
+        };
+        let lower_s = lower_mount.to_string_lossy().to_string();
+        let lower_conf = lower_mount.join("etc/caramos-freeze.conf");
+        let lower_img = lower_mount.join("var/lib/caramos-freeze/scratch.img");
         let lower_is_disk_image = status.active_backend.as_deref() == Some("disk-image");
+        if lower_is_disk_image
+            && mode != FreezeMode::Thawed
+            && backend == FreezeBackend::Disk
+            && !status.scratch_partition_present
+            && valid_disk_gb != status.next_boot.disk_image_gb
+        {
+            return Err(CaramDesktopError::CommandFailed {
+                action: "Đổi dung lượng scratch.img".to_string(),
+                detail: "scratch.img đang được gắn loop. Hãy chọn \"Mở băng 1 lần\" → khởi động lại để đổi dung lượng rồi đóng băng lại.".to_string(),
+            });
+        }
         if !lower_is_disk_image {
             let remount_rw = Command::new("mount")
                 .env("PATH", SAFE_PATH)
-                .args(["-o", "remount,rw", LOWER_MOUNT_PATH])
+                .args(["-o", "remount,rw", &lower_s])
                 .output()
                 .map_err(|e| CaramDesktopError::SpawnFailed {
                     binary: "mount".to_string(),
@@ -525,23 +588,28 @@ fn apply_freeze_mode_privileged(
             }
         }
         let img_res = if need_scratch_img && !lower_is_disk_image {
-            ensure_scratch_image(Path::new(LOWER_SCRATCH_IMG_PATH), valid_disk_gb)
+            ensure_scratch_image(&lower_img, valid_disk_gb)
         } else {
             Ok(())
         };
-        let write_res = img_res
-            .and_then(|()| write_atomic_file(Path::new(LOWER_CONF_PATH), rendered.as_bytes()));
+        let write_res = img_res.and_then(|()| write_atomic_file(&lower_conf, rendered.as_bytes()));
         let _ = Command::new("sync").env("PATH", SAFE_PATH).status();
-        // Nếu đang dùng scratch.img dạng loopback trên LOWER_MOUNT_PATH, TUYỆT ĐỐI không remount ro
+        // Nếu đang dùng scratch.img dạng loopback trên lower_mount, TUYỆT ĐỐI không remount ro
         if !lower_is_disk_image {
             let _ = Command::new("mount")
                 .env("PATH", SAFE_PATH)
-                .args(["-o", "remount,ro", LOWER_MOUNT_PATH])
+                .args(["-o", "remount,ro", &lower_s])
                 .status();
         }
         write_res?;
-        // Cập nhật luôn bản sao trên overlay hiện tại để giao diện phản ánh tức thì
+        // Cập nhật luôn bản sao trên overlay hiện tại và /run/caramos-freeze.next.conf
         let _ = write_atomic_file(Path::new(FREEZE_CONF_PATH), rendered.as_bytes());
+        let _ = write_atomic_file(Path::new(NEXT_CONF_PATH), rendered.as_bytes());
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(NEXT_CONF_PATH, fs::Permissions::from_mode(0o644));
+        }
+        let _ = LOWER_SCRATCH_IMG_PATH;
         return Ok(());
     }
 
@@ -647,6 +715,7 @@ fn build_gui(app: &adw::Application) {
     let selected_backend = Rc::new(Cell::new(status.next_boot.backend));
     let selected_ram = Rc::new(RefCell::new(status.next_boot.tmpfs_size.clone()));
     let selected_disk_gb = Rc::new(Cell::new(status.next_boot.disk_image_gb));
+    let selected_homework = Rc::new(Cell::new(status.next_boot.persist_homework));
 
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -921,8 +990,19 @@ fn build_gui(app: &adw::Application) {
         });
     }
 
+    let hw_row = adw::SwitchRow::builder()
+        .title("Giữ thư mục Bài tập (~/Bai-tap)")
+        .subtitle("Tạo vùng lưu bền vững không bị xóa khi khởi động lại dù máy đang đóng băng")
+        .active(status.next_boot.persist_homework)
+        .build();
+    {
+        let sh = Rc::clone(&selected_homework);
+        hw_row.connect_active_notify(move |r| sh.set(r.is_active()));
+    }
+    backend_card.append(&hw_row);
+
     backend_card.append(&text_label(
-        "Mẹo bảo trì: Nếu muốn lưu bài tập học sinh lâu dài, hãy tạo phân vùng dữ liệu riêng gắn tại /data (không bị đóng băng). Trong trường hợp khẩn cấp, thêm `caramos.freeze=off` ở menu GRUB/Limine.",
+        "Mẹo bảo trì: Trong trường hợp khẩn cấp, thêm `caramos.freeze=off` ở menu GRUB/Limine để khởi động không đóng băng.",
         &["secondary"],
     ));
     body.append(&backend_card);
@@ -958,6 +1038,7 @@ fn build_gui(app: &adw::Application) {
         let sb = Rc::clone(&selected_backend);
         let sr = Rc::clone(&selected_ram);
         let sd = Rc::clone(&selected_disk_gb);
+        let sh = Rc::clone(&selected_homework);
         let has_part = status.scratch_partition_present;
         let toast = toast_overlay.clone();
         let badge_ref = next_badge.clone();
@@ -967,6 +1048,7 @@ fn build_gui(app: &adw::Application) {
             let backend = sb.get();
             let ram = sr.borrow().clone();
             let disk_gb = sd.get();
+            let homework = sh.get();
             btn.set_sensitive(false);
             btn.set_label("Đang lưu cấu hình...");
             let args = vec![
@@ -977,6 +1059,8 @@ fn build_gui(app: &adw::Application) {
                 ram.clone(),
                 "--disk-size-gb".to_string(),
                 disk_gb.to_string(),
+                "--persist-homework".to_string(),
+                if homework { "on" } else { "off" }.to_string(),
             ];
             let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
             thread::spawn(move || {
@@ -1054,6 +1138,46 @@ fn build_gui(app: &adw::Application) {
     window.present();
 }
 
+fn parse_persist_homework_flag(args: &[String], default_val: bool) -> bool {
+    args.iter()
+        .position(|a| a == "--persist-homework" || a.starts_with("--persist-homework="))
+        .and_then(|p| {
+            let raw = args.get(p)?;
+            if let Some(v) = raw.strip_prefix("--persist-homework=") {
+                Some(v)
+            } else {
+                args.get(p.saturating_add(1)).map(String::as_str)
+            }
+        })
+        .map(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+        .unwrap_or(default_val)
+}
+
+fn format_panel_badge(st: &FreezeStatus) -> String {
+    if st.overlay_active {
+        format!(
+            "❄ Đã đóng băng ({})",
+            active_backend_label_vi(st.active_backend.as_deref())
+        )
+    } else if st.next_boot.mode == FreezeMode::Frozen {
+        "❄ Sẽ đóng băng khi khởi động lại".to_string()
+    } else {
+        "🔓 Đang mở băng".to_string()
+    }
+}
+
+fn is_euid_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|raw| {
+            raw.lines().find_map(|l| {
+                let rest = l.strip_prefix("Uid:")?;
+                rest.split_whitespace().nth(1).map(|euid| euid == "0")
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1061,8 +1185,10 @@ fn main() -> ExitCode {
             "caramos-freeze {} — Đóng băng ổ đĩa phòng máy CaramOS Education (overlayfs)\n\n\
              Cách dùng:\n\
                caramos-freeze                                                                 Mở giao diện GTK4\n\
-               caramos-freeze --status [--json]                                               Xem trạng thái đóng băng\n\
-               caramos-freeze --pkexec-set-mode <frozen|thaw-once|thawed> [--backend disk|tmpfs] [--disk-size-gb 4] [--tmpfs-size 50%]",
+               caramos-freeze status | --status [--json]                                      Xem trạng thái đóng băng\n\
+               caramos-freeze --panel-badge                                                   Xuất nhãn ngắn 1 dòng cho XFCE Panel\n\
+               caramos-freeze enable|thaw-once|disable [--backend disk|tmpfs] [--disk-size-gb 4] [--persist-homework on|off]\n\
+               caramos-freeze --pkexec-set-mode <frozen|thaw-once|thawed> [--backend disk|tmpfs] [--disk-size-gb 4] [--tmpfs-size 50%] [--persist-homework on|off]",
             env!("CARGO_PKG_VERSION")
         );
         return ExitCode::SUCCESS;
@@ -1071,7 +1197,12 @@ fn main() -> ExitCode {
         println!("caramos-freeze {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if args.iter().any(|a| a == "--status" || a == "--json") {
+    if args.iter().any(|a| a == "--panel-badge") {
+        println!("{}", format_panel_badge(&detect_freeze_status()));
+        return ExitCode::SUCCESS;
+    }
+    let first_pos = args.get(1).map(String::as_str).unwrap_or("");
+    if first_pos == "status" || args.iter().any(|a| a == "--status" || a == "--json") {
         let st = detect_freeze_status();
         if args.iter().any(|a| a == "--json") {
             if let Ok(json) = serde_json::to_string_pretty(&st) {
@@ -1079,13 +1210,14 @@ fn main() -> ExitCode {
             }
         } else {
             println!(
-                "Đang đóng băng: {} ({}) | Lần boot tới: {} | Vùng đệm: {} ({} GB / RAM {}) | Hook initrd: {}",
+                "Đang đóng băng: {} ({}) | Lần boot tới: {} | Vùng đệm: {} ({} GB / RAM {}) | Giữ ~/Bai-tap: {} | Hook initrd: {}",
                 if st.overlay_active { "CÓ" } else { "KHÔNG" },
                 active_backend_label_vi(st.active_backend.as_deref()),
                 st.next_boot.mode.as_str(),
                 st.next_boot.backend.as_str(),
                 st.next_boot.disk_image_gb,
                 st.next_boot.tmpfs_size,
+                if st.next_boot.persist_homework { "CÓ" } else { "KHÔNG" },
                 if st.initramfs_hook_ready {
                     "Sẵn sàng"
                 } else {
@@ -1094,6 +1226,80 @@ fn main() -> ExitCode {
             );
         }
         return ExitCode::SUCCESS;
+    }
+
+    let sub_mode = match first_pos {
+        "enable" | "freeze" => Some(FreezeMode::Frozen),
+        "thaw-once" => Some(FreezeMode::ThawOnce),
+        "disable" | "thaw" => Some(FreezeMode::Thawed),
+        _ => None,
+    };
+    if let Some(mode) = sub_mode {
+        let cur = detect_freeze_status().next_boot;
+        let backend_raw = args
+            .iter()
+            .position(|a| a == "--backend")
+            .and_then(|p| args.get(p.saturating_add(1)))
+            .map(String::as_str)
+            .unwrap_or_else(|| cur.backend.as_str());
+        let Some(backend) = FreezeBackend::parse(backend_raw) else {
+            eprintln!(
+                "[caramos-freeze] Backend không hợp lệ: '{}' (dùng disk hoặc tmpfs)",
+                backend_raw
+            );
+            return ExitCode::FAILURE;
+        };
+        let tmpfs_size = args
+            .iter()
+            .position(|a| a == "--tmpfs-size")
+            .and_then(|p| args.get(p.saturating_add(1)))
+            .map(String::as_str)
+            .unwrap_or(cur.tmpfs_size.as_str());
+        let disk_gb_raw = args
+            .iter()
+            .position(|a| a == "--disk-size-gb")
+            .and_then(|p| args.get(p.saturating_add(1)))
+            .map(String::as_str);
+        let disk_gb = match disk_gb_raw {
+            Some(r) => match validate_disk_image_gb(r) {
+                Ok(gb) => gb,
+                Err(e) => {
+                    eprintln!("[caramos-freeze] Lỗi: {}", e);
+                    return ExitCode::FAILURE;
+                }
+            },
+            None => cur.disk_image_gb,
+        };
+        let persist_hw = parse_persist_homework_flag(&args, cur.persist_homework);
+        if is_euid_root() {
+            return match apply_freeze_mode_privileged(
+                mode, backend, tmpfs_size, disk_gb, persist_hw, true,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("[caramos-freeze] Lỗi: {}", e);
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        let fwd = vec![
+            mode.as_str().to_string(),
+            "--backend".to_string(),
+            backend.as_str().to_string(),
+            "--tmpfs-size".to_string(),
+            tmpfs_size.to_string(),
+            "--disk-size-gb".to_string(),
+            disk_gb.to_string(),
+            "--persist-homework".to_string(),
+            if persist_hw { "on" } else { "off" }.to_string(),
+        ];
+        return match invoke_self_pkexec("--pkexec-set-mode", &fwd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[caramos-freeze] Lỗi: {}", e);
+                ExitCode::FAILURE
+            }
+        };
     }
 
     if let Some(pos) = args.iter().position(|a| a == "--pkexec-set-mode") {
@@ -1137,7 +1343,11 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        return match apply_freeze_mode_privileged(mode, backend, tmpfs_size, disk_gb, true) {
+        let cur_hw = detect_freeze_status().next_boot.persist_homework;
+        let persist_hw = parse_persist_homework_flag(&args, cur_hw);
+        return match apply_freeze_mode_privileged(
+            mode, backend, tmpfs_size, disk_gb, persist_hw, true,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[caramos-freeze] Lỗi: {}", e);
@@ -1205,7 +1415,7 @@ mod tests {
         let rendered = render_freeze_conf(&full);
         assert_eq!(
             rendered,
-            "MODE=frozen\nBACKEND=disk\nTMPFS_SIZE=50%\nDISK_IMAGE_GB=8\nSCRATCH_LABEL=MY_SCRATCH\n"
+            "MODE=frozen\nBACKEND=disk\nTMPFS_SIZE=50%\nDISK_IMAGE_GB=8\nSCRATCH_LABEL=MY_SCRATCH\nPERSIST_HOMEWORK=0\n"
         );
     }
 

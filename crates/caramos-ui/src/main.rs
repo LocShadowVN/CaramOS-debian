@@ -1313,15 +1313,25 @@ struct OtaReleaseInfo {
     prerelease: bool,
 }
 
-fn parse_ota_release_json(raw: &str) -> Result<OtaReleaseInfo, String> {
+fn parse_ota_release_json_for_channel(raw: &str, channel: &str) -> Result<OtaReleaseInfo, String> {
+    let want_stable = channel.trim().eq_ignore_ascii_case("stable");
     if let Ok(list) = serde_json::from_str::<Vec<OtaReleaseInfo>>(raw) {
         return list
             .into_iter()
-            .find(|r| !r.draft)
-            .ok_or_else(|| "Chưa có bản phát hành công khai nào.".to_string());
+            .find(|r| !r.draft && (!want_stable || !r.prerelease))
+            .ok_or_else(|| "Chưa có bản phát hành phù hợp với kênh cập nhật.".to_string());
     }
-    serde_json::from_str::<OtaReleaseInfo>(raw)
-        .map_err(|e| format!("Không đọc được JSON bản phát hành: {}", e))
+    let single = serde_json::from_str::<OtaReleaseInfo>(raw)
+        .map_err(|e| format!("Không đọc được JSON bản phát hành: {}", e))?;
+    if want_stable && single.prerelease {
+        return Err("Chưa có bản ổn định (Stable) mới.".to_string());
+    }
+    Ok(single)
+}
+
+#[cfg(test)]
+fn parse_ota_release_json(raw: &str) -> Result<OtaReleaseInfo, String> {
+    parse_ota_release_json_for_channel(raw, "testing")
 }
 
 fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
@@ -1331,6 +1341,11 @@ fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
             endpoint, version
         );
     }
+    let channel = fs::read_to_string("/etc/caramos-channel")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "testing".to_string());
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(20))
@@ -1342,7 +1357,7 @@ fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
         .call()
     {
         Ok(resp) => match resp.into_string() {
-            Ok(raw) => match parse_ota_release_json(&raw) {
+            Ok(raw) => match parse_ota_release_json_for_channel(&raw, &channel) {
                 Ok(rel) => {
                     let badge = if rel.prerelease {
                         " [Thử nghiệm]"
@@ -1668,5 +1683,22 @@ mod tests {
         let single = r#"{"tag_name":"v0.1.1","name":"0.1.1","body":"ok"}"#;
         assert_eq!(parse_ota_release_json(single).unwrap().tag_name, "v0.1.1");
         assert!(parse_ota_release_json("[]").is_err());
+
+        let mixed = r#"[
+            {"tag_name":"v0.2.0-testing.1","name":"Beta","draft":false,"prerelease":true,"body":""},
+            {"tag_name":"v0.1.5","name":"Stable","draft":false,"prerelease":false,"body":"ok"}
+        ]"#;
+        assert_eq!(
+            parse_ota_release_json_for_channel(mixed, "stable")
+                .unwrap()
+                .tag_name,
+            "v0.1.5"
+        );
+        assert_eq!(
+            parse_ota_release_json_for_channel(mixed, "testing")
+                .unwrap()
+                .tag_name,
+            "v0.2.0-testing.1"
+        );
     }
 }

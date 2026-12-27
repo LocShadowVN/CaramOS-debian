@@ -315,7 +315,7 @@ pub fn run_check(
         "Pinned: {} {} @ {}",
         web_url(url),
         branch,
-        &commit[..commit.len().min(7)]
+        commit.chars().take(7).collect::<String>()
     );
     match head {
         None => println!("  ! the branch {} is gone upstream", branch),
@@ -323,10 +323,10 @@ pub fn run_check(
         Some(h) => println!(
             "  ! {} moved to {}: {}/compare/{}...{}",
             branch,
-            &h[..h.len().min(7)],
+            h.chars().take(7).collect::<String>(),
             web_url(url),
-            &commit[..commit.len().min(12)],
-            &h[..h.len().min(12)]
+            commit.chars().take(12).collect::<String>(),
+            h.chars().take(12).collect::<String>()
         ),
     }
     let snap_path = pkg_root.join("upstream-refs.txt");
@@ -392,7 +392,10 @@ pub fn run_bump(
     let mut makefile = fs::read_to_string(&makefile_path)?;
     let pins = parse_makefile_pins(&makefile);
     if pins.commit == commit && version_opt.is_none() {
-        println!("Already pinned to {}: nothing to do", &commit[..7]);
+        println!(
+            "Already pinned to {}: nothing to do",
+            commit.chars().take(7).collect::<String>()
+        );
         return Ok(0);
     }
 
@@ -437,9 +440,10 @@ pub fn run_bump(
     )?
     .trim()
     .to_string();
+    let short_commit: String = commit.chars().take(7).collect();
     let version = version_opt
         .map(ToString::to_string)
-        .unwrap_or_else(|| next_upstream_version(old_upstream, &date, &commit[..7]));
+        .unwrap_or_else(|| next_upstream_version(old_upstream, &date, &short_commit));
 
     let cmp = Command::new("dpkg")
         .args(["--compare-versions", &version, "gt", old_upstream])

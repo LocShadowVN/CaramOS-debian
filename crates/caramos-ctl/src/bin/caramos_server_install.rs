@@ -95,9 +95,12 @@ struct Cli {
     /// Máy chủ DNS khi dùng IPv4 tĩnh (mặc định 1.1.1.1,8.8.8.8)
     #[arg(long)]
     dns: Option<String>,
-    /// Xác nhận tự động (chỉ dùng cho cài đặt không tương tác / --dry-run)
+    /// Xác nhận tự động (dùng cho cài đặt không tương tác / --dry-run)
     #[arg(long)]
     yes: bool,
+    /// Đọc mật khẩu quản trị từ stdin (không echo) phục vụ cài đặt tự động --yes
+    #[arg(long)]
+    password_stdin: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -202,7 +205,7 @@ impl TargetMountGuard {
         while let Some(mp) = self.mounts.pop() {
             let s = mp.to_string_lossy().to_string();
             let clean_ok = Command::new("umount")
-                .arg(&s)
+                .args(["-R", &s])
                 .env("PATH", SYS_PATH)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -211,13 +214,18 @@ impl TargetMountGuard {
                 .unwrap_or(false);
             if !clean_ok {
                 let _ = Command::new("umount")
-                    .args(["-lf", &s])
+                    .args(["-lR", &s])
                     .env("PATH", SYS_PATH)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
             }
         }
+        let _ = Command::new("sync")
+            .env("PATH", SYS_PATH)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -414,24 +422,34 @@ fn resolve_ssh_key_input(raw: &str) -> Result<Option<String>, InstallError> {
             .set("User-Agent", "CaramOS-Server-Install/0.1")
             .call()
             .map_err(|e| InstallError::InvalidInput(format!("Không tải được {}: {}", url, e)))?;
-        let mut body = String::new();
+        let mut body = Vec::new();
         resp.into_reader()
-            .read_to_string(&mut body)
+            .take(65_537)
+            .read_to_end(&mut body)
             .map_err(|e| InstallError::Io {
                 context: format!("Đọc phản hồi {}", url),
                 source: e,
             })?;
-        let first_key = body
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .ok_or_else(|| {
-                InstallError::InvalidInput(format!(
-                    "Tài khoản GitHub '{}' chưa có khóa SSH công khai",
-                    user
-                ))
-            })?;
-        return validate_ssh_public_key(first_key).map(Some);
+        if body.len() > 65_536 {
+            return Err(InstallError::InvalidInput(format!(
+                "Phản hồi khóa SSH từ GitHub vượt giới hạn 64 KiB: '{}'",
+                user
+            )));
+        }
+        let text = String::from_utf8_lossy(&body);
+        let mut valid_keys: Vec<String> = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Ok(k) = validate_ssh_public_key(line) {
+                valid_keys.push(k);
+            }
+        }
+        if valid_keys.is_empty() {
+            return Err(InstallError::InvalidInput(format!(
+                "Tài khoản GitHub '{}' chưa có khóa SSH công khai hợp lệ",
+                user
+            )));
+        }
+        return Ok(Some(valid_keys.join("\n")));
     }
     validate_ssh_public_key(trimmed).map(Some)
 }
@@ -458,8 +476,14 @@ fn render_fstab(root_uuid: &str, efi_uuid: Option<&str>, rootfs: RootFsKind) -> 
 }
 
 fn is_running_as_root() -> bool {
-    if std::env::var("EUID").ok().as_deref() == Some("0") {
-        return true;
+    if let Ok(raw) = fs::read_to_string("/proc/self/status") {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(euid) = rest.split_whitespace().nth(1) {
+                    return euid == "0";
+                }
+            }
+        }
     }
     Command::new("id")
         .arg("-u")
@@ -531,50 +555,116 @@ fn format_gib(bytes: u64) -> String {
     format!("{:.1} GiB", gib)
 }
 
-fn prompt_line(label: &str, default: Option<&str>) -> Result<String, InstallError> {
-    let mut stdout = io::stdout();
-    if let Some(def) = default {
-        write!(stdout, "{} [{}]: ", label, def).map_err(|e| InstallError::Io {
-            context: "In lời nhắc".to_string(),
-            source: e,
-        })?;
-    } else {
-        write!(stdout, "{}: ", label).map_err(|e| InstallError::Io {
-            context: "In lời nhắc".to_string(),
-            source: e,
-        })?;
+fn validate_dns_list(raw: &str) -> Result<String, InstallError> {
+    let tokens: Vec<&str> = raw
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err(InstallError::InvalidInput(
+            "Cần ít nhất một địa chỉ DNS IPv4 hợp lệ".to_string(),
+        ));
     }
+    for tok in &tokens {
+        if !validate_ipv4_addr(tok) {
+            return Err(InstallError::InvalidInput(format!(
+                "Địa chỉ DNS IPv4 không hợp lệ: '{}'",
+                tok
+            )));
+        }
+    }
+    Ok(tokens.join(","))
+}
+
+fn ensure_disk_not_mounted(disk: &str) -> Result<(), InstallError> {
+    if let Ok(out) = run_checked("lsblk", &["-ln", "-o", "MOUNTPOINT", disk]) {
+        let busy = out.lines().map(str::trim).any(|m| !m.is_empty());
+        if busy {
+            return Err(InstallError::InvalidInput(format!(
+                "Ổ đĩa '{}' có phân vùng đang gắn (hoặc swap đang hoạt động). Hãy ngắt kết nối trước khi cài.",
+                disk
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn prompt_raw_line(label: &str, trim_whitespace: bool) -> Result<String, InstallError> {
+    let mut stdout = io::stdout();
+    write!(stdout, "{}: ", label).map_err(|e| InstallError::Io {
+        context: "In lời nhắc".to_string(),
+        source: e,
+    })?;
     stdout.flush().map_err(|e| InstallError::Io {
         context: "Flush stdout".to_string(),
         source: e,
     })?;
     let mut line = String::new();
-    let stdin = io::stdin();
-    stdin
+    let n = io::stdin()
         .lock()
         .read_line(&mut line)
         .map_err(|e| InstallError::Io {
             context: "Đọc bàn phím".to_string(),
             source: e,
         })?;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    if n == 0 {
+        return Err(InstallError::Cancelled);
+    }
+    let clean = line.trim_end_matches(['\r', '\n']);
+    if trim_whitespace {
+        Ok(clean.trim().to_string())
+    } else {
+        Ok(clean.to_string())
+    }
+}
+
+fn prompt_line(label: &str, default: Option<&str>) -> Result<String, InstallError> {
+    let prompt_label = match default {
+        Some(def) => format!("{} [{}]", label, def),
+        None => label.to_string(),
+    };
+    let val = prompt_raw_line(&prompt_label, true)?;
+    if val.is_empty() {
         Ok(default.unwrap_or("").to_string())
     } else {
-        Ok(trimmed.to_string())
+        Ok(val)
     }
+}
+
+fn read_password_from_stdin() -> Result<String, InstallError> {
+    let mut line = String::new();
+    let n = io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| InstallError::Io {
+            context: "Đọc mật khẩu từ stdin".to_string(),
+            source: e,
+        })?;
+    if n == 0 {
+        return Err(InstallError::InvalidInput(
+            "Không nhận được mật khẩu qua stdin".to_string(),
+        ));
+    }
+    let pass = line.trim_end_matches(['\r', '\n']).to_string();
+    if pass.len() < 4 {
+        return Err(InstallError::InvalidInput(
+            "Mật khẩu tối thiểu 4 ký tự".to_string(),
+        ));
+    }
+    Ok(pass)
 }
 
 fn prompt_password() -> Result<String, InstallError> {
     let _guard = SttyEchoGuard::disable_echo();
-    let p1 = prompt_line("Mật khẩu quản trị", None)?;
+    let p1 = prompt_raw_line("Mật khẩu quản trị", false)?;
     println!();
     if p1.len() < 4 {
         return Err(InstallError::InvalidInput(
             "Mật khẩu tối thiểu 4 ký tự".to_string(),
         ));
     }
-    let p2 = prompt_line("Nhập lại mật khẩu", None)?;
+    let p2 = prompt_raw_line("Nhập lại mật khẩu", false)?;
     println!();
     if p1 != p2 {
         return Err(InstallError::InvalidInput(
@@ -666,7 +756,9 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
     };
     let username = validate_username(&username_raw)?;
 
-    let password = if cli.dry_run && cli.yes {
+    let password = if cli.password_stdin {
+        read_password_from_stdin()?
+    } else if cli.dry_run && cli.yes {
         "dry-run-placeholder".to_string()
     } else {
         prompt_password()?
@@ -674,7 +766,7 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
 
     let ssh_raw = match cli.ssh_key {
         Some(ref k) => k.clone(),
-        None if cli.dry_run && cli.yes => String::new(),
+        None if cli.yes => String::new(),
         None => {
             println!("\n=== [3/4] Khóa SSH & Mạng ===");
             prompt_line(
@@ -691,7 +783,7 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
 
     let static_ip_raw = match cli.static_ip {
         Some(ref ip) => ip.clone(),
-        None if cli.dry_run && cli.yes => String::new(),
+        None if cli.yes => String::new(),
         None => prompt_line(
             "IPv4 tĩnh CIDR (ví dụ 192.168.1.50/24; Enter = DHCP)",
             Some(""),
@@ -711,14 +803,16 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
                 gw
             )));
         }
-        let dns = match cli.dns {
+        let dns_raw = match cli.dns {
             Some(ref d) => d.clone(),
+            None if cli.yes => "1.1.1.1,8.8.8.8".to_string(),
             None => prompt_line("DNS IPv4", Some("1.1.1.1,8.8.8.8"))?,
         };
+        let dns = validate_dns_list(&dns_raw)?;
         Some(StaticNetConfig {
             cidr,
             gateway: gw.trim().to_string(),
-            dns: dns.trim().to_string(),
+            dns,
         })
     };
 
@@ -799,6 +893,7 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         )));
     }
 
+    ensure_disk_not_mounted(&plan.disk)?;
     println!("▶ [1/5] Phân vùng GPT trên {}...", plan.disk);
     let _ = run_checked("wipefs", &["-af", &plan.disk]);
     run_checked("parted", &["-s", &plan.disk, "mklabel", "gpt"])?;
@@ -876,12 +971,28 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
     }
 
     println!("▶ [4/5] Cấu hình fstab, mạng, tài khoản & SSH...");
-    let root_uuid = run_checked("blkid", &["-s", "UUID", "-o", "value", &plan.root_part])?;
+    let root_uuid = run_checked(
+        "blkid",
+        &["-p", "-s", "UUID", "-o", "value", &plan.root_part],
+    )?;
+    if root_uuid.trim().is_empty() {
+        return Err(InstallError::InvalidInput(format!(
+            "Không đọc được UUID phân vùng gốc '{}'",
+            plan.root_part
+        )));
+    }
     let efi_uuid = if plan.uefi {
-        Some(run_checked(
+        let u = run_checked(
             "blkid",
-            &["-s", "UUID", "-o", "value", &plan.boot_part],
-        )?)
+            &["-p", "-s", "UUID", "-o", "value", &plan.boot_part],
+        )?;
+        if u.trim().is_empty() {
+            return Err(InstallError::InvalidInput(format!(
+                "Không đọc được UUID phân vùng EFI '{}'",
+                plan.boot_part
+            )));
+        }
+        Some(u)
     } else {
         None
     };
@@ -931,7 +1042,6 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         ("/dev/pts", "dev/pts", false),
         ("/proc", "proc", false),
         ("/sys", "sys", true),
-        ("/run", "run", false),
     ] {
         let mp = target.join(rel);
         let _ = fs::create_dir_all(&mp);
@@ -942,6 +1052,27 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         } else {
             guard.mount_and_track(&["--bind", src, &mp_s], mp)?;
         }
+    }
+    // Gắn tmpfs sạch cho /target/run (KHÔNG bind /run của máy Live để tránh chroot gọi systemctl lên host!)
+    let target_run = target.join("run");
+    let _ = fs::create_dir_all(&target_run);
+    let target_run_s = target_run.to_string_lossy().to_string();
+    guard.mount_and_track(
+        &[
+            "-t",
+            "tmpfs",
+            "-o",
+            "mode=0755,nosuid,nodev",
+            "tmpfs",
+            &target_run_s,
+        ],
+        target_run.clone(),
+    )?;
+    if Path::new("/run/udev").is_dir() {
+        let target_udev = target_run.join("udev");
+        let _ = fs::create_dir_all(&target_udev);
+        let target_udev_s = target_udev.to_string_lossy().to_string();
+        let _ = guard.mount_and_track(&["--bind", "/run/udev", &target_udev_s], target_udev);
     }
 
     run_checked(
@@ -1004,7 +1135,7 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
             }
         }
     }
-    let _ = run_checked("chroot", &["/target", "/usr/bin/ssh-keygen", "-A"]);
+    run_checked("chroot", &["/target", "/usr/bin/ssh-keygen", "-A"])?;
 
     if let Some(ref key) = plan.ssh_public_key {
         let ssh_dir = target.join("home").join(&plan.username).join(".ssh");
@@ -1019,15 +1150,25 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         })?;
         #[cfg(unix)]
         {
-            let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
-            let _ = fs::set_permissions(&auth_keys, fs::Permissions::from_mode(0o600));
+            fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                InstallError::Io {
+                    context: "Đặt quyền 0700 cho .ssh".to_string(),
+                    source: e,
+                }
+            })?;
+            fs::set_permissions(&auth_keys, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                InstallError::Io {
+                    context: "Đặt quyền 0600 cho authorized_keys".to_string(),
+                    source: e,
+                }
+            })?;
         }
         let owner = format!("{u}:{u}", u = plan.username);
         let home_in_chroot = format!("/home/{}/.ssh", plan.username);
-        let _ = run_checked(
+        run_checked(
             "chroot",
             &["/target", "/bin/chown", "-R", &owner, &home_in_chroot],
-        );
+        )?;
     }
 
     println!("▶ [5/5] Gỡ gói Live, cài Bootloader & hoàn tất hệ thống...");
@@ -1045,10 +1186,24 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         ],
     );
     let _ = run_checked("chroot", &["/target", "/usr/sbin/userdel", "-r", "user"]);
-    run_checked(
-        "chroot",
-        &["/target", "/usr/local/bin/caramos-ui", "post-install"],
-    )?;
+    let post_install_out = Command::new("chroot")
+        .env("PATH", SYS_PATH)
+        .env("CARAMOS_TARGET_DISK", &plan.disk)
+        .args(["/target", "/usr/local/bin/caramos-ui", "post-install"])
+        .output()
+        .map_err(|e| InstallError::Io {
+            context: "Chạy post-install trong chroot".to_string(),
+            source: e,
+        })?;
+    if !post_install_out.status.success() {
+        return Err(InstallError::CommandFailed {
+            cmd: "chroot /target /usr/local/bin/caramos-ui post-install".to_string(),
+            code: post_install_out.status.code(),
+            detail: String::from_utf8_lossy(&post_install_out.stderr)
+                .trim()
+                .to_string(),
+        });
+    }
 
     guard.unmount_all();
     println!("\n✔ Đã cài đặt CaramOS Server hoàn tất! Hãy tháo USB cài đặt và chạy `sudo reboot`.");
@@ -1163,9 +1318,14 @@ mod tests {
             gateway: Some("192.168.10.1".to_string()),
             dns: Some("1.1.1.1".to_string()),
             yes: true,
+            password_stdin: false,
         };
         let plan = build_install_plan(&cli).unwrap();
         assert_eq!(plan.root_part, "/dev/vda2");
         assert!(execute_install(&plan, true, true).is_ok());
+
+        assert!(validate_dns_list("1.1.1.1,8.8.8.8").is_ok());
+        assert!(validate_dns_list("1.1.1.256").is_err());
+        assert!(validate_dns_list("").is_err());
     }
 }

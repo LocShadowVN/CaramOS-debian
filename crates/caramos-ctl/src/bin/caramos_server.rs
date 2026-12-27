@@ -20,12 +20,19 @@
 //! - `ota`: Kiểm tra cập nhật OTA của bản Server.
 
 use clap::{Parser, Subcommand, ValueEnum};
-use serde::Serialize;
-use std::fs;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const OTA_RELEASES_API: &str =
+    "https://api.github.com/repos/LocShadowVN/CaramOS-debian/releases?per_page=10";
+const OTA_BACKUP_DIR: &str = "/var/lib/caramos/ota-backup/latest";
+const MAX_OTA_BUNDLE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -63,10 +70,27 @@ enum Commands {
         #[arg(long, default_values_t = vec!["/etc".to_string(), "/home".to_string(), "/var/lib/containers".to_string()])]
         paths: Vec<String>,
     },
-    /// Kiểm tra bản cập nhật OTA cho CaramOS Server
-    Ota,
+    /// Kiểm tra, áp dụng hoặc hoàn tác OTA headless cho CaramOS Server
+    Ota {
+        #[arg(value_enum, default_value_t = OtaAction::Check)]
+        action: OtaAction,
+    },
+    /// Kiểm toán bảo mật & sức khỏe hệ thống máy chủ (điểm 0–100, tùy chọn --fix / --json)
+    Audit {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        fix: bool,
+    },
     /// In bảng chào đăng nhập SSH/Console thuần Rust (thay thế logic shell trong profile.d)
     Motd,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OtaAction {
+    Check,
+    Apply,
+    Rollback,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -164,6 +188,88 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
+fn parse_primary_ipv4() -> Vec<String> {
+    if let Some(route) = cmd_stdout("ip", &["-4", "route", "get", "1.1.1.1"]) {
+        let mut iter = route.split_whitespace();
+        while let Some(tok) = iter.next() {
+            if tok == "src" {
+                if let Some(ip) = iter.next() {
+                    if ip.contains('.') && !ip.starts_with("127.") {
+                        return vec![ip.to_string()];
+                    }
+                }
+            }
+        }
+    }
+    if let Some(json_raw) = cmd_stdout("ip", &["-j", "-4", "addr", "show"]) {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&json_raw) {
+            let mut out = Vec::new();
+            for item in arr {
+                let ifname = item.get("ifname").and_then(|v| v.as_str()).unwrap_or("");
+                if ifname == "lo"
+                    || ifname.starts_with("cni")
+                    || ifname.starts_with("podman")
+                    || ifname.starts_with("docker")
+                    || ifname.starts_with("veth")
+                    || ifname.starts_with("virbr")
+                {
+                    continue;
+                }
+                if let Some(addrs) = item.get("addr_info").and_then(|v| v.as_array()) {
+                    for a in addrs {
+                        if let Some(ip) = a.get("local").and_then(|v| v.as_str()) {
+                            if ip.contains('.') && !ip.starts_with("127.") {
+                                out.push(ip.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    cmd_stdout("hostname", &["-I"])
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter(|ip| ip.contains('.') && !ip.starts_with("127."))
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn is_euid_root() -> bool {
+    if let Ok(raw) = fs::read_to_string("/proc/self/status") {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(euid) = rest.split_whitespace().nth(1) {
+                    return euid == "0";
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_ssh_ports() -> Vec<u16> {
+    let mut ports: Vec<u16> = Vec::new();
+    if let Some(out) = cmd_stdout("sshd", &["-T"]) {
+        for line in out.lines() {
+            if let Some(rest) = line.trim().strip_prefix("port ") {
+                if let Ok(p) = rest.trim().parse::<u16>() {
+                    if p > 0 && !ports.contains(&p) {
+                        ports.push(p);
+                    }
+                }
+            }
+        }
+    }
+    if ports.is_empty() {
+        ports.push(22);
+    }
+    ports
+}
+
 fn collect_status() -> ServerStatusReport {
     let version = fs::read_to_string("/etc/caramos-version")
         .ok()
@@ -191,12 +297,7 @@ fn collect_status() -> ServerStatusReport {
     let (mem_used_mib, mem_total_mib) = fs::read_to_string("/proc/meminfo")
         .map(|s| parse_meminfo_mib(&s))
         .unwrap_or((0, 0));
-    let ipv4_addrs: Vec<String> = cmd_stdout("hostname", &["-I"])
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter(|ip| ip.contains('.'))
-        .map(ToString::to_string)
-        .collect();
+    let ipv4_addrs = parse_primary_ipv4();
 
     let watched = [
         "ssh.service",
@@ -279,6 +380,41 @@ fn render_ufw_commands_for_profile(profile: FirewallProfile) -> Vec<Vec<&'static
 }
 
 fn run_firewall(profile: FirewallProfile) -> ExitCode {
+    if !matches!(profile, FirewallProfile::Status) && !is_euid_root() {
+        eprintln!("[caramos-server] Cần quyền root (sudo) để thay đổi cấu hình tường lửa UFW.");
+        return ExitCode::FAILURE;
+    }
+    if matches!(profile, FirewallProfile::Lockdown) {
+        let ssh_ports = detect_ssh_ports();
+        let mut seq: Vec<Vec<String>> = vec![
+            vec!["--force".into(), "reset".into()],
+            vec!["default".into(), "deny".into(), "incoming".into()],
+            vec!["default".into(), "allow".into(), "outgoing".into()],
+        ];
+        for p in ssh_ports {
+            seq.push(vec![
+                "allow".into(),
+                format!("{}/tcp", p),
+                "comment".into(),
+                "OpenSSH".into(),
+            ]);
+        }
+        seq.push(vec![
+            "allow".into(),
+            "9090/tcp".into(),
+            "comment".into(),
+            "Cockpit Web UI".into(),
+        ]);
+        seq.push(vec!["--force".into(), "enable".into()]);
+        seq.push(vec!["status".into(), "verbose".into()]);
+        for step in &seq {
+            let refs: Vec<&str> = step.iter().map(String::as_str).collect();
+            if run_inherit("ufw", &refs) != ExitCode::SUCCESS {
+                return ExitCode::FAILURE;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     for args in render_ufw_commands_for_profile(profile) {
         if run_inherit("ufw", &args) != ExitCode::SUCCESS {
             return ExitCode::FAILURE;
@@ -332,12 +468,15 @@ fn run_backup(action: BackupAction, repo: &str, paths: &[String]) -> ExitCode {
         BackupAction::Snapshots => args.push("snapshots".to_string()),
         BackupAction::Run => {
             args.push("backup".to_string());
+            args.push("--".to_string());
+            let mut added = 0usize;
             for p in paths {
-                if Path::new(p).exists() {
+                if !p.contains('\0') && Path::new(p).exists() {
                     args.push(p.clone());
+                    added += 1;
                 }
             }
-            if args.len() <= 3 {
+            if added == 0 {
                 eprintln!("[caramos-server] Không có thư mục nguồn hợp lệ để sao lưu.");
                 return ExitCode::FAILURE;
             }
@@ -345,6 +484,471 @@ fn run_backup(action: BackupAction, repo: &str, paths: &[String]) -> ExitCode {
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_inherit("restic", &refs)
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+fn sha256_file_hex(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.get(..n)?);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+fn download_capped(
+    agent: &ureq::Agent,
+    url: &str,
+    dst: &Path,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let resp = agent
+        .get(url)
+        .set("User-Agent", "caramos-server-ota/0.1")
+        .call()
+        .map_err(|e| format!("Tải {} thất bại: {}", url, e))?;
+    let mut out = File::create(dst).map_err(|e| format!("Tạo {}: {}", dst.display(), e))?;
+    let mut reader = resp.into_reader().take(max_bytes.saturating_add(1));
+    let copied = std::io::copy(&mut reader, &mut out)
+        .map_err(|e| format!("Ghi {}: {}", dst.display(), e))?;
+    if copied > max_bytes {
+        let _ = fs::remove_file(dst);
+        return Err(format!("Tệp {} vượt giới hạn {} byte", url, max_bytes));
+    }
+    Ok(())
+}
+
+fn backup_current_caramos_files() -> Result<(), String> {
+    let backup = Path::new(OTA_BACKUP_DIR);
+    let _ = fs::remove_dir_all(backup);
+    let bin_bkp = backup.join("usr/local/bin");
+    let etc_bkp = backup.join("etc");
+    fs::create_dir_all(&bin_bkp).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&etc_bkp).map_err(|e| e.to_string())?;
+    if let Ok(rd) = fs::read_dir("/usr/local/bin") {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("caramos-") && entry.path().is_file() {
+                let _ = fs::copy(entry.path(), bin_bkp.join(name));
+            }
+        }
+    }
+    for meta in ["caramos-version", "caramos-edition", "caramos-channel"] {
+        let src = Path::new("/etc").join(meta);
+        if src.is_file() {
+            let _ = fs::copy(&src, etc_bkp.join(meta));
+        }
+    }
+    Ok(())
+}
+
+fn run_ota(action: OtaAction) -> ExitCode {
+    match action {
+        OtaAction::Check => run_inherit("/usr/local/bin/caramos-ui", &["ota"]),
+        OtaAction::Rollback => {
+            if !is_euid_root() {
+                eprintln!("[caramos-server] Cần quyền root (sudo) để hoàn tác OTA.");
+                return ExitCode::FAILURE;
+            }
+            let backup = Path::new(OTA_BACKUP_DIR);
+            if !backup.is_dir() {
+                eprintln!(
+                    "[caramos-server] Chưa có bản sao lưu OTA nào tại {}",
+                    OTA_BACKUP_DIR
+                );
+                return ExitCode::FAILURE;
+            }
+            let src_bin = backup.join("usr/local/bin");
+            if let Ok(rd) = fs::read_dir(&src_bin) {
+                for entry in rd.flatten() {
+                    let dst = Path::new("/usr/local/bin").join(entry.file_name());
+                    if let Err(e) = fs::copy(entry.path(), &dst) {
+                        eprintln!(
+                            "[caramos-server] Khôi phục '{}' thất bại: {}",
+                            dst.display(),
+                            e
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            for meta in ["caramos-version", "caramos-edition", "caramos-channel"] {
+                let src = backup.join("etc").join(meta);
+                if src.is_file() {
+                    let _ = fs::copy(&src, Path::new("/etc").join(meta));
+                }
+            }
+            let _ = run_inherit("/usr/local/bin/caramos-ui", &["sync-ota-sys"]);
+            println!("✔ Đã hoàn tác bản CaramOS Server trước đó.");
+            ExitCode::SUCCESS
+        }
+        OtaAction::Apply => {
+            if !is_euid_root() {
+                eprintln!("[caramos-server] Cần quyền root (sudo) để áp dụng OTA.");
+                return ExitCode::FAILURE;
+            }
+            let channel = fs::read_to_string("/etc/caramos-channel")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "testing".to_string());
+            let want_stable = channel.eq_ignore_ascii_case("stable");
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(15))
+                .timeout_read(Duration::from_secs(60))
+                .build();
+            let raw = match agent
+                .get(OTA_RELEASES_API)
+                .set("User-Agent", "caramos-server-ota/0.1")
+                .set("Accept", "application/vnd.github+json")
+                .call()
+            {
+                Ok(resp) => match resp.into_string() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[caramos-server] Lỗi đọc phản hồi API OTA: {}", e);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("[caramos-server] Lỗi kết nối API OTA: {}", e);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let releases: Vec<GhRelease> = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[caramos-server] JSON OTA không hợp lệ: {}", e);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(rel) = releases
+                .into_iter()
+                .find(|r| !r.draft && (!want_stable || !r.prerelease))
+            else {
+                eprintln!(
+                    "[caramos-server] Không tìm thấy bản phát hành cho kênh '{}'.",
+                    channel
+                );
+                return ExitCode::FAILURE;
+            };
+            let bundle_name = "caramos-ota-bundle-server-amd64.tar.gz";
+            let sha_name = "caramos-ota-bundle-server-amd64.tar.gz.sha256";
+            let Some(bundle_asset) = rel.assets.iter().find(|a| a.name == bundle_name) else {
+                eprintln!(
+                    "[caramos-server] Bản {} chưa có gói {}.",
+                    rel.tag_name, bundle_name
+                );
+                return ExitCode::FAILURE;
+            };
+            let Some(sha_asset) = rel.assets.iter().find(|a| a.name == sha_name) else {
+                eprintln!(
+                    "[caramos-server] Bản {} thiếu tệp kiểm tra {}.",
+                    rel.tag_name, sha_name
+                );
+                return ExitCode::FAILURE;
+            };
+            let Ok(tmp) = tempfile::tempdir() else {
+                eprintln!("[caramos-server] Không tạo được thư mục tạm OTA.");
+                return ExitCode::FAILURE;
+            };
+            let bundle_path = tmp.path().join(bundle_name);
+            let sha_path = tmp.path().join(sha_name);
+            if let Err(e) = download_capped(
+                &agent,
+                &sha_asset.browser_download_url,
+                &sha_path,
+                64 * 1024,
+            )
+            .and_then(|()| {
+                download_capped(
+                    &agent,
+                    &bundle_asset.browser_download_url,
+                    &bundle_path,
+                    MAX_OTA_BUNDLE_BYTES,
+                )
+            }) {
+                eprintln!("[caramos-server] {}", e);
+                return ExitCode::FAILURE;
+            }
+            let expected = fs::read_to_string(&sha_path)
+                .ok()
+                .and_then(|s| s.split_whitespace().next().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+            let actual = sha256_file_hex(&bundle_path).unwrap_or_default();
+            if expected.len() != 64 || expected != actual {
+                eprintln!(
+                    "[caramos-server] Sai SHA-256 cho gói OTA (kỳ vọng {}, thực tế {}).",
+                    expected, actual
+                );
+                return ExitCode::FAILURE;
+            }
+            let bundle_s = bundle_path.to_string_lossy().to_string();
+            if run_inherit(
+                "/usr/local/bin/caramos-ui",
+                &["verify-ota-bundle", &bundle_s],
+            ) != ExitCode::SUCCESS
+            {
+                return ExitCode::FAILURE;
+            }
+            if let Err(e) = backup_current_caramos_files() {
+                eprintln!("[caramos-server] Không sao lưu được bản hiện tại: {}", e);
+                return ExitCode::FAILURE;
+            }
+            if run_inherit("tar", &["--no-same-owner", "-xzf", &bundle_s, "-C", "/"])
+                != ExitCode::SUCCESS
+            {
+                eprintln!("[caramos-server] Giải nén OTA thất bại — có thể chạy `sudo caramos-server ota rollback`.");
+                return ExitCode::FAILURE;
+            }
+            let _ = run_inherit("/usr/local/bin/caramos-ui", &["sync-ota-sys"]);
+            println!("✔ Đã cập nhật CaramOS Server lên {}. Dùng `sudo caramos-server ota rollback` nếu cần hoàn tác.", rel.tag_name);
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AuditCheck {
+    id: &'static str,
+    title: String,
+    passed: bool,
+    weight: u8,
+    detail: String,
+    remediation: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ServerAuditReport {
+    score: u8,
+    passed_count: usize,
+    total_count: usize,
+    checks: Vec<AuditCheck>,
+}
+
+struct ServerAuditInputs {
+    ssh_permit_root_login: String,
+    ssh_password_auth: String,
+    ufw_active: bool,
+    fail2ban_active: bool,
+    unattended_active: bool,
+    failed_units: Vec<String>,
+    root_used_pct: Option<u8>,
+    has_swap_or_zram: bool,
+    oom_detected: bool,
+}
+
+fn evaluate_server_audit(inp: &ServerAuditInputs) -> ServerAuditReport {
+    let root_login_ok = matches!(
+        inp.ssh_permit_root_login.to_ascii_lowercase().as_str(),
+        "no" | "prohibit-password" | "without-password"
+    );
+    let checks = vec![
+        AuditCheck {
+            id: "ssh_root",
+            title: "Chặn đăng nhập root bằng mật khẩu SSH".into(),
+            passed: root_login_ok,
+            weight: 15,
+            detail: format!("PermitRootLogin={}", inp.ssh_permit_root_login),
+            remediation: "Đặt `PermitRootLogin prohibit-password` trong /etc/ssh/sshd_config.d/60-caramos-server.conf".into(),
+        },
+        AuditCheck {
+            id: "ssh_key_only",
+            title: "Khuyến nghị chỉ xác thực SSH bằng khóa công khai".into(),
+            passed: inp.ssh_password_auth.eq_ignore_ascii_case("no"),
+            weight: 10,
+            detail: format!("PasswordAuthentication={}", inp.ssh_password_auth),
+            remediation: "Sau khi thêm SSH key, đặt `PasswordAuthentication no` rồi reload ssh".into(),
+        },
+        AuditCheck {
+            id: "ufw",
+            title: "Tường lửa UFW đang bật".into(),
+            passed: inp.ufw_active,
+            weight: 20,
+            detail: if inp.ufw_active { "active" } else { "inactive" }.into(),
+            remediation: "Chạy `sudo caramos-server firewall lockdown`".into(),
+        },
+        AuditCheck {
+            id: "fail2ban",
+            title: "Fail2ban bảo vệ chống dò mật khẩu SSH".into(),
+            passed: inp.fail2ban_active,
+            weight: 15,
+            detail: if inp.fail2ban_active { "active" } else { "inactive" }.into(),
+            remediation: "Chạy `sudo systemctl enable --now fail2ban.service`".into(),
+        },
+        AuditCheck {
+            id: "unattended",
+            title: "Tự động vá bảo mật Debian (unattended-upgrades)".into(),
+            passed: inp.unattended_active,
+            weight: 10,
+            detail: if inp.unattended_active { "active" } else { "inactive" }.into(),
+            remediation: "Chạy `sudo systemctl enable --now unattended-upgrades.service`".into(),
+        },
+        AuditCheck {
+            id: "systemd_failed",
+            title: "Không có dịch vụ systemd bị lỗi".into(),
+            passed: inp.failed_units.is_empty(),
+            weight: 10,
+            detail: if inp.failed_units.is_empty() {
+                "0 unit failed".into()
+            } else {
+                inp.failed_units.join(", ")
+            },
+            remediation: "Kiểm tra `systemctl --failed` và `journalctl -xe`".into(),
+        },
+        AuditCheck {
+            id: "disk_usage",
+            title: "Dung lượng phân vùng gốc an toàn (< 85%)".into(),
+            passed: inp.root_used_pct.map(|p| p < 85).unwrap_or(true),
+            weight: 10,
+            detail: inp
+                .root_used_pct
+                .map(|p| format!("Đã dùng {}%", p))
+                .unwrap_or_else(|| "Không đo được".into()),
+            remediation: "Dọn dẹp log/container bằng `journalctl --vacuum-time=7d` và `podman system prune`".into(),
+        },
+        AuditCheck {
+            id: "swap_zram",
+            title: "Có bộ nhớ swap/ZRAM bảo vệ OOM".into(),
+            passed: inp.has_swap_or_zram,
+            weight: 5,
+            detail: if inp.has_swap_or_zram { "Đã bật" } else { "Chưa có" }.into(),
+            remediation: "Kiểm tra dịch vụ `systemd-zram-setup@zram0`".into(),
+        },
+        AuditCheck {
+            id: "oom_log",
+            title: "Không có sự kiện OOM-killer trong boot hiện tại".into(),
+            passed: !inp.oom_detected,
+            weight: 5,
+            detail: if inp.oom_detected { "Phát hiện OOM" } else { "Sạch" }.into(),
+            remediation: "Tăng RAM/swap hoặc giới hạn bộ nhớ container Podman".into(),
+        },
+    ];
+    let score: u8 = checks.iter().filter(|c| c.passed).map(|c| c.weight).sum();
+    let passed_count = checks.iter().filter(|c| c.passed).count();
+    let total_count = checks.len();
+    ServerAuditReport {
+        score,
+        passed_count,
+        total_count,
+        checks,
+    }
+}
+
+fn collect_audit_inputs() -> ServerAuditInputs {
+    let mut ssh_permit_root_login = "unknown".to_string();
+    let mut ssh_password_auth = "unknown".to_string();
+    if let Some(sshd_t) = cmd_stdout("sshd", &["-T"]) {
+        for line in sshd_t.lines() {
+            if let Some(v) = line.trim().strip_prefix("permitrootlogin ") {
+                ssh_permit_root_login = v.trim().to_string();
+            } else if let Some(v) = line.trim().strip_prefix("passwordauthentication ") {
+                ssh_password_auth = v.trim().to_string();
+            }
+        }
+    }
+    let ufw_active = cmd_stdout("ufw", &["status"])
+        .is_some_and(|s| s.to_ascii_lowercase().contains("status: active"));
+    let fail2ban_active =
+        cmd_stdout("systemctl", &["is-active", "fail2ban.service"]).is_some_and(|s| s == "active");
+    let unattended_active = cmd_stdout("systemctl", &["is-active", "unattended-upgrades.service"])
+        .is_some_and(|s| s == "active");
+    let failed_units: Vec<String> = cmd_stdout(
+        "systemctl",
+        &["--failed", "--no-legend", "--plain", "--no-pager"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| l.split_whitespace().next().map(ToString::to_string))
+    .collect();
+    let root_used_pct = cmd_stdout("df", &["--output=pcent", "/"]).and_then(|s| {
+        s.lines()
+            .nth(1)
+            .and_then(|v| v.trim().trim_end_matches('%').parse::<u8>().ok())
+    });
+    let has_swap_or_zram = fs::read_to_string("/proc/swaps")
+        .map(|s| s.lines().count() > 1)
+        .unwrap_or(false);
+    let oom_detected = cmd_stdout("journalctl", &["-k", "-b", "--no-pager", "-q"])
+        .is_some_and(|s| s.contains("Out of memory:") || s.contains("Killed process"));
+    ServerAuditInputs {
+        ssh_permit_root_login,
+        ssh_password_auth,
+        ufw_active,
+        fail2ban_active,
+        unattended_active,
+        failed_units,
+        root_used_pct,
+        has_swap_or_zram,
+        oom_detected,
+    }
+}
+
+fn run_audit(json: bool, fix: bool) -> ExitCode {
+    if fix {
+        if !is_euid_root() {
+            eprintln!("[caramos-server] Cần quyền root (sudo) để chạy `audit --fix`.");
+            return ExitCode::FAILURE;
+        }
+        let inp = collect_audit_inputs();
+        if !inp.ufw_active {
+            let _ = run_firewall(FirewallProfile::Lockdown);
+        }
+        if !inp.fail2ban_active {
+            let _ = run_inherit("systemctl", &["enable", "--now", "fail2ban.service"]);
+        }
+        if !inp.unattended_active {
+            let _ = run_inherit(
+                "systemctl",
+                &["enable", "--now", "unattended-upgrades.service"],
+            );
+        }
+    }
+    let rep = evaluate_server_audit(&collect_audit_inputs());
+    if json {
+        if let Ok(txt) = serde_json::to_string_pretty(&rep) {
+            println!("{}", txt);
+        }
+    } else {
+        println!(
+            "\n  CaramOS Server Security & Health Audit — Điểm: {}/100 ({}/{} đạt)\n",
+            rep.score, rep.passed_count, rep.total_count
+        );
+        for c in &rep.checks {
+            let tag = if c.passed {
+                "\x1b[1;32m[ĐẠT]\x1b[0m"
+            } else {
+                "\x1b[1;31m[CẦN SỬA]\x1b[0m"
+            };
+            println!("  {} {} ({})", tag, c.title, c.detail);
+            if !c.passed {
+                println!("         -> Gợi ý: {}", c.remediation);
+            }
+        }
+        println!();
+    }
+    ExitCode::SUCCESS
 }
 
 fn render_server_motd(
@@ -457,7 +1061,8 @@ fn main() -> ExitCode {
             repo,
             paths,
         } => run_backup(action, &repo, &paths),
-        Commands::Ota => run_inherit("/usr/local/bin/caramos-ui", &["ota"]),
+        Commands::Ota { action } => run_ota(action),
+        Commands::Audit { json, fix } => run_audit(json, fix),
         Commands::Motd => run_motd(),
     }
 }
@@ -500,5 +1105,36 @@ mod tests {
         assert!(motd.contains("caramos-server status"));
         let motd_live = render_server_motd("0.1.2-testing.3", "user", None, true, 250, 4096, 60);
         assert!(motd_live.contains("sudo caramos-server-install"));
+    }
+
+    #[test]
+    fn evaluates_server_audit_score_and_findings() {
+        let hardened = evaluate_server_audit(&ServerAuditInputs {
+            ssh_permit_root_login: "prohibit-password".to_string(),
+            ssh_password_auth: "no".to_string(),
+            ufw_active: true,
+            fail2ban_active: true,
+            unattended_active: true,
+            failed_units: Vec::new(),
+            root_used_pct: Some(32),
+            has_swap_or_zram: true,
+            oom_detected: false,
+        });
+        assert_eq!(hardened.score, 100);
+        assert_eq!(hardened.passed_count, hardened.total_count);
+
+        let weak = evaluate_server_audit(&ServerAuditInputs {
+            ssh_permit_root_login: "yes".to_string(),
+            ssh_password_auth: "yes".to_string(),
+            ufw_active: false,
+            fail2ban_active: false,
+            unattended_active: false,
+            failed_units: vec!["nginx.service".to_string()],
+            root_used_pct: Some(92),
+            has_swap_or_zram: false,
+            oom_detected: true,
+        });
+        assert_eq!(weak.score, 0);
+        assert_eq!(weak.passed_count, 0);
     }
 }

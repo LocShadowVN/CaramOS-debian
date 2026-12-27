@@ -1,4 +1,4 @@
-use crate::control::{cmd_stdout, gset, run_quiet, user_home, SYS_PATH};
+use crate::control::{cmd_stdout, gset, run_quiet, user_home};
 use crate::{atomic_write_bytes, atomic_write_bytes_with_mode, CaramUiError};
 use std::env;
 use std::fs;
@@ -961,8 +961,8 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
         }
     }
 
-    let chosen = if img_path.is_file() {
-        img_path
+    let (chosen, is_offline_fallback) = if img_path.is_file() {
+        (img_path, false)
     } else {
         // Dự phòng ngoại tuyến xoay vòng toàn bộ ảnh nền chất lượng cao đóng gói sẵn trong CaramOS
         let local_pool = [
@@ -980,16 +980,22 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
             .get((day_num as usize) % existing.len().max(1))
             .copied()
             .unwrap_or("/usr/share/backgrounds/caramos/03-sage-mist-2k.jpg");
-        PathBuf::from(fallback_str)
+        (PathBuf::from(fallback_str), true)
     };
 
     if chosen.is_file() {
-        let attribution = format!(
-            "{}\nTác giả: {} ({})\n",
-            photo.title, photo.author, photo.license
-        );
+        let (title, author, license) = if is_offline_fallback {
+            (
+                "CaramOS Built-in Collection",
+                "CaramOS Team",
+                "CC BY-SA 4.0",
+            )
+        } else {
+            (photo.title, photo.author, photo.license)
+        };
+        let attribution = format!("{}\nTác giả: {} ({})\n", title, author, license);
         let _ = atomic_write_bytes(&meta_path, attribution.as_bytes());
-        let xml = render_gnome_background_xml(&chosen, photo.title);
+        let xml = render_gnome_background_xml(&chosen, title);
         let _ = atomic_write_bytes(&xml_path, xml.as_bytes());
 
         if enabled {
@@ -1113,6 +1119,8 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     }
     let _ = fs::remove_file(home.join(".config/caramos/panel-align"));
     let _ = fs::remove_file(home.join(".config/caramos/accent.hex"));
+    let _ = fs::remove_file(home.join(".config/caramos/shell-accent.css"));
+    let _ = fs::remove_file(home.join(".config/caramos/vietnam-everyday.enabled"));
     let _ = fs::remove_file(home.join(".config/caramos/looks-undo.json"));
     let _ = fs::remove_file(home.join(".config/caramos/active-look.json"));
     let _ = fs::remove_file(home.join(".config/gtk-4.0/gtk.css"));
@@ -1127,6 +1135,21 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     }
     gset("org.gnome.desktop.interface", "color-scheme", "default");
     gset("org.gnome.desktop.interface", "accent-color", "green");
+    gset("org.gnome.desktop.interface", "text-scaling-factor", "1.0");
+    gset("org.gnome.desktop.interface", "clock-show-seconds", "false");
+    gset("org.gnome.mutter", "center-new-windows", "true");
+    gset(
+        "org.gnome.settings-daemon.plugins.color",
+        "night-light-enabled",
+        "false",
+    );
+    let _ = run_quiet(
+        "gsettings",
+        &[
+            "reset-recursively",
+            "net.vietnamlinuxfamily.caramos.control-center",
+        ],
+    );
     gset(
         "org.gnome.desktop.wm.preferences",
         "button-layout",
@@ -1204,18 +1227,17 @@ pub fn run_education_lang(mode: &str) -> Result<(), CaramUiError> {
     let xsession = render_xsessionrc_locale_snippet(resolved)?;
     let user_locale = home.join(".config/locale.conf");
     atomic_write_bytes(&user_locale, content.as_bytes())?;
-    atomic_write_bytes(&home.join(".xsessionrc"), xsession.as_bytes())?;
+    let xsessionrc_path = home.join(".xsessionrc");
+    let existing_xsrc = fs::read_to_string(&xsessionrc_path).unwrap_or_default();
+    let merged_xsrc = upsert_marked_block(
+        &existing_xsrc,
+        "# BEGIN CARAMOS-EDUCATION-LANG",
+        "# END CARAMOS-EDUCATION-LANG",
+        &xsession,
+    );
+    atomic_write_bytes(&xsessionrc_path, merged_xsrc.as_bytes())?;
 
-    if env::var("EUID").ok().as_deref() == Some("0")
-        || Command::new("id")
-            .arg("-u")
-            .env("PATH", SYS_PATH)
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim() == "0")
-            .unwrap_or(false)
-    {
+    if crate::control::is_running_as_root() {
         let _ = atomic_write_bytes(Path::new("/etc/default/locale"), content.as_bytes());
         let _ = atomic_write_bytes(Path::new("/etc/locale.conf"), content.as_bytes());
     }
@@ -1324,9 +1346,32 @@ const OTA_SYS_SYNC_MAP: &[(&str, u32)] = &[
     ),
 ];
 
+fn upsert_marked_block(existing: &str, begin: &str, end: &str, body: &str) -> String {
+    let block = format!("{}\n{}\n{}", begin, body.trim_end(), end);
+    if let Some(start) = existing.find(begin) {
+        if let Some(rel_end) = existing.get(start..).and_then(|s| s.find(end)) {
+            let after_idx = start + rel_end + end.len();
+            let prefix = existing.get(..start).unwrap_or("");
+            let suffix = existing.get(after_idx..).unwrap_or("");
+            return format!("{}{}{}", prefix, block, suffix);
+        }
+    }
+    if existing.trim().is_empty() {
+        format!("{}\n", block)
+    } else if existing.ends_with('\n') {
+        format!("{}\n{}\n", existing, block)
+    } else {
+        format!("{}\n\n{}\n", existing, block)
+    }
+}
+
 fn normalize_ota_path(raw: &str) -> Option<&str> {
     let trimmed = raw.trim_end_matches(['\n', '\r']);
-    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let rel = trimmed.strip_prefix("./").unwrap_or(trimmed);
@@ -1365,11 +1410,11 @@ pub(crate) fn validate_legacy_ota_tar_entry(name: &str, verbose_line: &str) -> b
             let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
                 return false;
             };
-            let target = raw_target.trim();
+            let target = raw_target.trim().trim_matches('"');
             if target.is_empty()
                 || target.starts_with('/')
                 || target.contains('\\')
-                || target.contains('\0')
+                || target.chars().any(|c| c.is_control())
                 || target.split('/').any(|seg| seg == "..")
             {
                 return false;
@@ -1389,7 +1434,7 @@ pub(crate) fn validate_legacy_ota_tar_entry(name: &str, verbose_line: &str) -> b
 
 fn tar_list_entries(args: &[&str], bundle: &Path) -> Result<Vec<String>, CaramUiError> {
     let out = Command::new("tar")
-        .arg("--quoting-style=literal")
+        .arg("--quoting-style=c")
         .args(args)
         .arg(bundle)
         .env("LC_ALL", "C.UTF-8")
@@ -1405,10 +1450,28 @@ fn tar_list_entries(args: &[&str], bundle: &Path) -> Result<Vec<String>, CaramUi
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(ToString::to_string)
-        .collect())
+    let mut entries = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        // Từ chối mọi ký tự escape kiểu C (vd: \n, \t, \000) để chặn newline-smuggling trong gói tar
+        if args.contains(&"-tzf") {
+            let unquoted = line
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .ok_or_else(|| {
+                    CaramUiError::InvalidArgs(format!("Đường dẫn tar không hợp lệ: {}", line))
+                })?;
+            if unquoted.contains('\\') || unquoted.chars().any(|c| c.is_control()) {
+                return Err(CaramUiError::InvalidArgs(format!(
+                    "Gói OTA chứa ký tự điều khiển nguy hiểm: {}",
+                    line
+                )));
+            }
+            entries.push(unquoted.to_string());
+        } else {
+            entries.push(line.to_string());
+        }
+    }
+    Ok(entries)
 }
 
 /// Kiểm định một gói `caramos-ota-bundle-*.tar.gz` thực tế xem 100% mục bên trong có tương thích
@@ -1809,5 +1872,30 @@ Virtual-1 connected 1920x1080+0+0
             percent_encode_file_uri(Path::new("/tmp/ảnh nền 1.jpg")),
             "file:///tmp/%E1%BA%A3nh%20n%E1%BB%81n%201.jpg"
         );
+
+        let merged = upsert_marked_block(
+            "export MY_CUSTOM=1\n",
+            "# BEGIN CARAMOS-EDUCATION-LANG",
+            "# END CARAMOS-EDUCATION-LANG",
+            "export LANG=en_US.UTF-8",
+        );
+        assert!(merged.contains("export MY_CUSTOM=1"));
+        assert!(merged.contains("export LANG=en_US.UTF-8"));
+        let replaced = upsert_marked_block(
+            &merged,
+            "# BEGIN CARAMOS-EDUCATION-LANG",
+            "# END CARAMOS-EDUCATION-LANG",
+            "export LANG=vi_VN.UTF-8",
+        );
+        assert!(replaced.contains("export MY_CUSTOM=1"));
+        assert!(replaced.contains("export LANG=vi_VN.UTF-8"));
+        assert!(!replaced.contains("export LANG=en_US.UTF-8"));
+        assert!(validate_legacy_ota_tar_entry(
+            "usr/local/bin/caramos-terminal",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-terminal\" -> \"caramos-ui\""
+        ));
+        assert!(!validate_legacy_ota_path(
+            "usr/local/bin/caramos-evil\n/etc/passwd"
+        ));
     }
 }

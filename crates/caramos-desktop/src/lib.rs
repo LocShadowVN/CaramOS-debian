@@ -2235,7 +2235,7 @@ pub fn fetch_flathub_app_meta(app_id: &str) -> Result<FlathubAppMeta, CaramDeskt
 
 pub fn snapshot_installed_debs() -> HashSet<String> {
     let Ok(out) = Command::new("dpkg-query")
-        .args(["-W", "-f=${Package}\t${Status}\n"])
+        .args(["-W", "-f=${binary:Package}\t${Package}\t${Status}\n"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
@@ -2249,9 +2249,20 @@ pub fn snapshot_installed_debs() -> HashSet<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut set = HashSet::new();
     for line in text.lines() {
-        if let Some((pkg, status)) = line.split_once('\t') {
-            if status.contains("install ok installed") {
-                set.insert(pkg.trim().to_string());
+        let mut parts = line.splitn(3, '\t');
+        let Some(bin_pkg) = parts.next() else {
+            continue;
+        };
+        let Some(pkg) = parts.next() else { continue };
+        let Some(status) = parts.next() else { continue };
+        if status.contains("install ok installed") {
+            let bp = bin_pkg.trim();
+            let p = pkg.trim();
+            if !bp.is_empty() {
+                set.insert(bp.to_string());
+            }
+            if !p.is_empty() {
+                set.insert(p.to_string());
             }
         }
     }
@@ -2857,6 +2868,12 @@ pub fn run_privileged_apt_remove(packages: &[String]) -> Result<(), CaramDesktop
             });
         }
         validate_apt_target(p)?;
+        if crate::deb_pkg::is_protected_system_package(p) {
+            return Err(CaramDesktopError::InvalidTarget {
+                arg: p.clone(),
+                reason: "Gói hệ thống lõi được bảo vệ, không thể gỡ bỏ",
+            });
+        }
         if installed_now.contains(p) {
             existing.push(p.clone());
         }
@@ -3237,7 +3254,11 @@ pub fn install_github_appimage(
             reason: e.to_string(),
         })?;
 
-    let mut reader = resp.into_reader();
+    const MAX_APPIMAGE_BYTES: u64 = 512 * 1024 * 1024;
+    let mut reader = resp
+        .into_reader()
+        .take(MAX_APPIMAGE_BYTES.saturating_add(1));
+    let mut total_written = 0u64;
     let mut tmp = NamedTempFile::new_in(&app_dir).map_err(|e| CaramDesktopError::Io {
         context: "Khởi tạo tệp đệm tải AppImage".to_string(),
         source: e,
@@ -3253,6 +3274,13 @@ pub fn install_github_appimage(
             })?;
         if n == 0 {
             break;
+        }
+        total_written = total_written.saturating_add(n as u64);
+        if total_written > MAX_APPIMAGE_BYTES {
+            return Err(CaramDesktopError::Network {
+                url: dl_url.clone(),
+                reason: "AppImage vượt quá giới hạn an toàn 512 MiB".to_string(),
+            });
         }
         if let Some(chunk) = buf.get(..n) {
             hasher.update(chunk);
@@ -3290,15 +3318,16 @@ pub fn install_github_appimage(
     if let Some(bin_dir) = launcher_bin.parent() {
         let _ = fs::create_dir_all(bin_dir);
     }
+    let escaped_app = appimage_file.display().to_string().replace('\'', "'\\''");
     let wrapper = format!(
         "#!/bin/sh\n\
-         APPIMAGE=\"{app}\"\n\
+         APPIMAGE='{app}'\n\
          if [ -e /dev/fuse ] && {{ [ -e /usr/lib/x86_64-linux-gnu/libfuse.so.2 ] || [ -e /lib/x86_64-linux-gnu/libfuse.so.2 ]; }}; then\n\
            exec \"$APPIMAGE\" \"$@\"\n\
          fi\n\
          export APPIMAGE_EXTRACT_AND_RUN=1\n\
          exec \"$APPIMAGE\" \"$@\"\n",
-        app = appimage_file.display()
+        app = escaped_app
     );
     fs::write(&launcher_bin, wrapper.as_bytes()).map_err(|e| CaramDesktopError::Io {
         context: format!("Ghi trình chạy '{}'", launcher_bin.display()),
@@ -3317,7 +3346,7 @@ pub fn install_github_appimage(
          Type=Application\n\
          Version=1.0\n\
          Name={name}\n\
-         Exec={exec} %U\n\
+         Exec=\"{exec}\" %U\n\
          Icon={icon}\n\
          Terminal=false\n\
          Categories={cats}\n\
@@ -5228,6 +5257,8 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         context: "Tạo tệp tải Canon CAPT".to_string(),
         source: e,
     })?;
+    const MAX_CAPT_BYTES: u64 = 128 * 1024 * 1024;
+    let mut capt_written = 0u64;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65_536];
     loop {
@@ -5239,6 +5270,14 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
             })?;
         if n == 0 {
             break;
+        }
+        capt_written = capt_written.saturating_add(n as u64);
+        if capt_written > MAX_CAPT_BYTES {
+            let _ = fs::remove_file(&tar_path);
+            return Err(CaramDesktopError::Network {
+                url: CANON_CAPT_V271_URL.to_string(),
+                reason: "Gói Canon CAPT vượt giới hạn an toàn 128 MiB".to_string(),
+            });
         }
         if let Some(chunk) = buf.get(..n) {
             hasher.update(chunk);

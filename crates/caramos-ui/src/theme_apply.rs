@@ -298,7 +298,7 @@ fn sync_xfce_panel_configs(home: &Path) {
     }
     let user_panel = home.join(".config/xfce4/panel");
     let _ = fs::create_dir_all(&user_panel);
-    let mut changed = false;
+    let mut _changed = false;
     if let Ok(rd) = fs::read_dir(sys_panel) {
         for entry in rd.flatten() {
             let src = entry.path();
@@ -326,17 +326,12 @@ fn sync_xfce_panel_configs(home: &Path) {
                 false
             };
             if needs_repair && fs::copy(&src, &dst).is_ok() {
-                changed = true;
+                _changed = true;
             }
         }
     }
-    if changed {
-        let _ = Command::new("xfce4-panel")
-            .arg("--restart")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
+    // Không gọi `xfce4-panel --restart` trong lúc phiên autostart đang bắt tay XSMP/ICE
+    // để tránh lỗi `ICE I/O Error` làm thoát phiên đầu tiên trên LightDM.
 }
 
 pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {

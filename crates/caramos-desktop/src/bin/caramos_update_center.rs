@@ -685,14 +685,27 @@ fn validate_ota_entry_path(raw: &str) -> bool {
 }
 
 fn valid_staged_bundle(path: &str) -> bool {
-    path.ends_with(".tar.gz")
-        && !path.contains("..")
-        && path.contains("/caramos-staging-")
-        && (path.starts_with("/run/user/") || path.starts_with("/tmp/caramos-staging-"))
-        && Path::new(path)
-            .symlink_metadata()
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false)
+    if !path.ends_with(".tar.gz")
+        || path.contains("..")
+        || !path.contains("/caramos-staging-")
+        || !(path.starts_with("/run/user/") || path.starts_with("/tmp/caramos-staging-"))
+    {
+        return false;
+    }
+    let p = Path::new(path);
+    let Ok(meta) = p.symlink_metadata() else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(canon) = fs::canonicalize(p) else {
+        return false;
+    };
+    let canon_s = canon.to_string_lossy();
+    canon_s.ends_with(".tar.gz")
+        && canon_s.contains("/caramos-staging-")
+        && (canon_s.starts_with("/run/user/") || canon_s.starts_with("/tmp/caramos-staging-"))
 }
 
 fn valid_version_string(v: &str) -> bool {
@@ -743,7 +756,7 @@ fn run_privileged_set_channel(channel: &str) -> Result<(), CaramDesktopError> {
 
 fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopError> {
     let out = Command::new("tar")
-        .arg("--quoting-style=literal")
+        .arg("--quoting-style=c")
         .args(args)
         .arg(bundle)
         .env("LC_ALL", "C.UTF-8")
@@ -758,10 +771,29 @@ fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopE
             detail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(ToString::to_string)
-        .collect())
+    let is_names = args.contains(&"-tzf");
+    let mut entries = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if is_names {
+            let unquoted = line
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .ok_or_else(|| CaramDesktopError::InvalidTarget {
+                    arg: line.to_string(),
+                    reason: "Đường dẫn tar không hợp lệ",
+                })?;
+            if unquoted.contains('\\') || unquoted.chars().any(|c| c.is_control()) {
+                return Err(CaramDesktopError::InvalidTarget {
+                    arg: line.to_string(),
+                    reason: "Gói OTA chứa ký tự điều khiển hoặc escape nguy hiểm",
+                });
+            }
+            entries.push(unquoted.to_string());
+        } else {
+            entries.push(line.to_string());
+        }
+    }
+    Ok(entries)
 }
 
 fn validate_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
@@ -776,11 +808,11 @@ fn validate_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
             let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
                 return false;
             };
-            let target = raw_target.trim();
+            let target = raw_target.trim().trim_matches('"');
             if target.is_empty()
                 || target.starts_with('/')
                 || target.contains('\\')
-                || target.contains('\0')
+                || target.chars().any(|c| c.is_control())
                 || target.split('/').any(|seg| seg == "..")
             {
                 return false;
@@ -812,8 +844,34 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
         });
     }
 
-    let names = tar_listing(&["-tzf"], bundle_path)?;
-    let verbose = tar_listing(&["-tvzf"], bundle_path)?;
+    // Sao chép gói OTA sang thư mục riêng thuộc quyền root (0700) trước khi kiểm tra & giải nén để diệt TOCTOU
+    let root_ota_dir = Path::new("/var/cache/caramos-ota");
+    fs::create_dir_all(root_ota_dir).map_err(|e| CaramDesktopError::Io {
+        context: "Tạo /var/cache/caramos-ota".to_string(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(root_ota_dir, fs::Permissions::from_mode(0o700));
+    }
+    let mut staged_copy =
+        NamedTempFile::new_in(root_ota_dir).map_err(|e| CaramDesktopError::Io {
+            context: "Tạo bản sao OTA an toàn thuộc root".to_string(),
+            source: e,
+        })?;
+    let mut src_f = fs::File::open(bundle_path).map_err(|e| CaramDesktopError::Io {
+        context: "Mở gói OTA nguồn".to_string(),
+        source: e,
+    })?;
+    std::io::copy(&mut src_f, staged_copy.as_file_mut()).map_err(|e| CaramDesktopError::Io {
+        context: "Sao chép gói OTA vào vùng root".to_string(),
+        source: e,
+    })?;
+    let safe_bundle = staged_copy.path().to_string_lossy().to_string();
+
+    let names = tar_listing(&["-tzf"], &safe_bundle)?;
+    let verbose = tar_listing(&["-tvzf"], &safe_bundle)?;
     if names.len() != verbose.len() {
         return Err(CaramDesktopError::CommandFailed {
             action: "Kiểm tra gói OTA".to_string(),
@@ -836,7 +894,7 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
             "--no-overwrite-dir",
             "--no-same-permissions",
             "-xzf",
-            bundle_path,
+            &safe_bundle,
             "-C",
             "/",
         ])
@@ -1095,6 +1153,8 @@ fn stream_download_verified(
         context: "Tạo tệp đệm tải xuống".to_string(),
         source: e,
     })?;
+    const MAX_OTA_DL_BYTES: u64 = 160 * 1024 * 1024;
+    let mut dl_total = 0u64;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65_536];
     loop {
@@ -1106,6 +1166,13 @@ fn stream_download_verified(
             })?;
         if n == 0 {
             break;
+        }
+        dl_total = dl_total.saturating_add(n as u64);
+        if dl_total > MAX_OTA_DL_BYTES {
+            return Err(CaramDesktopError::Network {
+                url: url.to_string(),
+                reason: "Tệp OTA vượt giới hạn an toàn 160 MiB".to_string(),
+            });
         }
         if let Some(chunk) = buf.get(..n) {
             hasher.update(chunk);

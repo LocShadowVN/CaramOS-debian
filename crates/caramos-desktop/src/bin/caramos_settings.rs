@@ -34,9 +34,9 @@ use caramos_desktop::task_monitor::{
     set_startup_app_enabled,
 };
 use caramos_desktop::vn_office::{
-    convert_text_file_to_unicode, convert_vietnamese_text, inspect_smartcard_status,
-    register_opensc_in_firefox_profiles, resolve_user_templates_dir, sync_nd30_templates_to_user,
-    VnConvertMode, VN_ADMIN_APT_PACKAGES,
+    convert_office_file_to_unicode, convert_text_file_to_unicode, convert_vietnamese_text,
+    inspect_smartcard_status, register_opensc_in_firefox_profiles, resolve_user_templates_dir,
+    sync_nd30_templates_to_user, VnConvertMode, VN_ADMIN_APT_PACKAGES,
 };
 use caramos_desktop::win_migrate::{
     copy_selected_categories, discover_windows_users_in, discover_windows_volumes,
@@ -1764,6 +1764,7 @@ fn build_looks_page(
         let win_c = window.clone();
         let toast_c = toast.clone();
         let undo_c = undo_btn.clone();
+        let sw_c = dark_sw.clone();
         let busy_c = Rc::clone(&busy);
         import_btn.connect_clicked(move |_| {
             let dlg = gtk4::FileDialog::builder()
@@ -1771,6 +1772,7 @@ fn build_looks_page(
                 .build();
             let toast_d = toast_c.clone();
             let undo_d = undo_c.clone();
+            let sw_d = sw_c.clone();
             let busy_d = Rc::clone(&busy_c);
             dlg.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
                 let Ok(file) = res else {
@@ -1793,6 +1795,7 @@ fn build_looks_page(
                 });
                 let toast_e = toast_d.clone();
                 let undo_e = undo_d.clone();
+                let sw_e = sw_d.clone();
                 let busy_e = Rc::clone(&busy_d);
                 glib::spawn_future_local(async move {
                     if let Ok(r) = rx.recv().await {
@@ -1800,6 +1803,7 @@ fn build_looks_page(
                         match r {
                             Ok(name) => {
                                 undo_e.set_sensitive(has_undo_look(&user_home()));
+                                sw_e.set_active(read_appearance_state(de).is_dark);
                                 add_toast(&toast_e, &format!("Đã nhập & áp dụng \"{}\".", name));
                             }
                             Err(e) => {
@@ -1824,9 +1828,12 @@ fn build_looks_page(
             busy_c.set(true);
             let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
             thread::spawn(move || {
-                let _ = run_restore_look();
-                let prof = preset_profile(LookPresetId::CaramOs, false);
-                let _ = tx.send_blocking(apply_look_profile(&prof, de, true));
+                let res = if run_restore_look() {
+                    Ok(())
+                } else {
+                    Err("caramos-ui restore-look trả mã lỗi".to_string())
+                };
+                let _ = tx.send_blocking(res);
             });
             let toast_d = toast_c.clone();
             let undo_d = undo_c.clone();
@@ -2062,7 +2069,7 @@ fn build_vn_office_page(
     let convert_btn = gtk4::Button::with_label("Chuyển mã & Sao chép");
     convert_btn.add_css_class("pill");
     convert_btn.add_css_class("suggested-action");
-    let file_btn = gtk4::Button::with_label("Chuyển tệp văn bản (.txt)...");
+    let file_btn = gtk4::Button::with_label("Chuyển tệp (.txt / .docx / .xlsx)...");
     file_btn.add_css_class("pill-outline");
     cv_btns.append(&paste_btn);
     cv_btns.append(&convert_btn);
@@ -2133,7 +2140,7 @@ fn build_vn_office_page(
         file_btn.connect_clicked(move |_| {
             let mode = selected_mode(&dd);
             let dlg = gtk4::FileDialog::builder()
-                .title("Chọn tệp văn bản (.txt) để chuyển mã")
+                .title("Chọn tệp (.txt / .docx / .xlsx) để chuyển mã giữ định dạng")
                 .build();
             let toast_d = toast_c.clone();
             dlg.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
@@ -2145,9 +2152,24 @@ fn build_vn_office_page(
                 };
                 let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
                 thread::spawn(move || {
-                    let r = convert_text_file_to_unicode(&path, mode).map(|(dst, enc)| {
-                        format!("Đã chuyển ({}) → {}", enc.display_name(), dst.display())
-                    });
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let r = if ext == "docx" || ext == "xlsx" {
+                        convert_office_file_to_unicode(&path, mode).map(|(dst, runs)| {
+                            format!(
+                                "Đã chuyển {} đoạn văn bản (giữ định dạng) → {}",
+                                runs,
+                                dst.display()
+                            )
+                        })
+                    } else {
+                        convert_text_file_to_unicode(&path, mode).map(|(dst, enc)| {
+                            format!("Đã chuyển ({}) → {}", enc.display_name(), dst.display())
+                        })
+                    };
                     let _ = tx.send_blocking(r);
                 });
                 let toast_e = toast_d.clone();

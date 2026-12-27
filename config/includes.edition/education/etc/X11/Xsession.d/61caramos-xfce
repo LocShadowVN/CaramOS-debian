@@ -5,23 +5,49 @@ case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
 esac
 export XDG_CONFIG_DIRS
 
+# Nạp tùy chọn đồ họa do người dùng lưu ở caramos-settings trước khi chạy fallback tự động
+_user_gfx_conf="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/61-caramos-graphics-user.conf"
+if [ -f "$_user_gfx_conf" ]; then
+    while IFS='=' read -r _k _v; do
+        case "$_k" in
+            GSK_RENDERER|GDK_DISABLE|QT_QUICK_BACKEND|LIBGL_DRI3_DISABLE)
+                [ -n "$_v" ] && export "$_k=$_v"
+                ;;
+        esac
+    done < "$_user_gfx_conf"
+    unset _k _v
+fi
+unset _user_gfx_conf
+
 # LightDM/Xsession không kế thừa systemd user-environment-generators -> gọi trực tiếp caramos-ui graphics-env
 if [ -x /usr/local/bin/caramos-ui ]; then
     for _kv in $(/usr/local/bin/caramos-ui graphics-env 2>/dev/null); do
         case "$_kv" in
             GSK_RENDERER=*|GDK_DISABLE=*|QT_QUICK_BACKEND=*|LIBGL_DRI3_DISABLE=*)
-                export "$_kv"
+                _ek="${_kv%%=*}"
+                eval "_cur=\${$_ek:-}"
+                if [ -z "$_cur" ]; then
+                    export "$_kv"
+                fi
+                unset _ek _cur
                 ;;
         esac
     done
     unset _kv
 fi
 
-if [ "${QT_QUICK_BACKEND:-}" = "software" ] || [ "${GSK_RENDERER:-}" = "cairo" ]; then
+if [ "${QT_QUICK_BACKEND:-}" = "software" ]; then
     export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-none}"
+fi
+
+# Đẩy XDG_CONFIG_DIRS & biến đồ họa sang D-Bus activation env (xfconfd, portals, apps)
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd \
+        XDG_CONFIG_DIRS GSK_RENDERER GDK_DISABLE QT_QUICK_BACKEND LIBGL_DRI3_DISABLE QT_XCB_GL_INTEGRATION \
+        2>/dev/null || true
 fi
 
 if [ -x /usr/bin/xcape ] && [ -n "${DISPLAY:-}" ]; then
     pkill -u "$(id -u)" -x xcape 2>/dev/null || true
-    /usr/bin/xcape -e 'Super_L=Alt_L|F1' &
+    /usr/bin/xcape -e 'Super_L=Alt_L|F1' </dev/null >/dev/null 2>&1 &
 fi

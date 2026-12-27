@@ -121,6 +121,11 @@ fn decode_band(
     line_size: usize,
     params: HiscoaParams,
 ) -> Result<(Vec<u8>, usize), HiscoaError> {
+    const MAX_LINE_SIZE: usize = 8192;
+    const MAX_BAND_BYTES: usize = 64 * 1024 * 1024;
+    if line_size > MAX_LINE_SIZE {
+        return Err(HiscoaError::InvalidDistance(0, line_size as i32));
+    }
     let ls = line_size as i32;
     let mut origin = [
         i32::from(params.o0) + ls,
@@ -181,6 +186,9 @@ fn decode_band(
             return Err(HiscoaError::InvalidDistance(k, d));
         }
         let dist = d as usize;
+        if out.len().saturating_add(n) > MAX_BAND_BYTES {
+            return Err(HiscoaError::InvalidDistance(k, d));
+        }
         for _ in 0..n {
             let byte = if out.len() >= dist {
                 out[out.len() - dist]
@@ -323,4 +331,22 @@ pub fn render_saved_page(base: &Path) -> Result<DecodeSummary, HiscoaError> {
     fs::write(&summary_path, out_json)
         .map_err(|e| HiscoaError::Io(summary_path.display().to_string(), e))?;
     Ok(decoded.summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_excessive_line_size() {
+        let mut bs = BitReader::new(&[0u8; 4]);
+        let params = HiscoaParams {
+            o0: 0,
+            o2: 0,
+            o3: 0,
+            o4: 0,
+            o5: 0,
+        };
+        assert!(decode_band(&mut bs, 16384, params).is_err());
+    }
 }

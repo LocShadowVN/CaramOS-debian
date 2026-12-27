@@ -32,6 +32,7 @@ BACKEND="tmpfs"
 TMPFS_SIZE="50%"
 DISK_IMAGE_GB="4"
 SCRATCH_LABEL="CARAMOS_SCRATCH"
+PERSIST_HOMEWORK="0"
 while IFS='=' read -r k v; do
     case "$k" in
         MODE) MODE="$v" ;;
@@ -39,6 +40,7 @@ while IFS='=' read -r k v; do
         TMPFS_SIZE) TMPFS_SIZE="$v" ;;
         DISK_IMAGE_GB) DISK_IMAGE_GB="$v" ;;
         SCRATCH_LABEL) SCRATCH_LABEL="$v" ;;
+        PERSIST_HOMEWORK) PERSIST_HOMEWORK="$v" ;;
     esac
 done < "$CFG"
 
@@ -46,23 +48,32 @@ if [ "$MODE" = "thaw-once" ]; then
     # Mở băng 1 lần để bảo trì/cập nhật, sau đó tự chuyển cấu hình về frozen cho lần boot kế tiếp
     mount -o remount,rw "${rootmnt}" 2>/dev/null || true
     TMP_CFG="${CFG}.next"
-    printf 'MODE=frozen\nBACKEND=%s\nTMPFS_SIZE=%s\nDISK_IMAGE_GB=%s\nSCRATCH_LABEL=%s\n' \
-        "$BACKEND" "$TMPFS_SIZE" "$DISK_IMAGE_GB" "$SCRATCH_LABEL" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
+    printf 'MODE=frozen\nBACKEND=%s\nTMPFS_SIZE=%s\nDISK_IMAGE_GB=%s\nSCRATCH_LABEL=%s\nPERSIST_HOMEWORK=%s\n' \
+        "$BACKEND" "$TMPFS_SIZE" "$DISK_IMAGE_GB" "$SCRATCH_LABEL" "$PERSIST_HOMEWORK" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
     sync
     mount -o remount,ro "${rootmnt}" 2>/dev/null || true
     exit 0
 fi
 
 if [ "$MODE" != "frozen" ]; then
+    # Tự dọn scratch.img cũ khi đã mở băng hẳn để thu hồi dung lượng ổ cứng
+    if [ -f "${rootmnt}/var/lib/caramos-freeze/scratch.img" ]; then
+        mount -o remount,rw "${rootmnt}" 2>/dev/null || true
+        rm -f "${rootmnt}/var/lib/caramos-freeze/scratch.img" 2>/dev/null || true
+        sync
+        mount -o remount,ro "${rootmnt}" 2>/dev/null || true
+    fi
     exit 0
 fi
 
 modprobe overlay 2>/dev/null || exit 0
 
+mkdir -m 0700 -p /run/caramos-freeze
 mkdir -p /run/caramos-freeze/lower /run/caramos-freeze/upper_fs
 UPPER_READY=0
 LOWER_RO=1
 ACTIVE_BACKEND="tmpfs"
+LOOP_DEV=""
 
 if [ "$BACKEND" = "disk" ]; then
     # 1. Ưu tiên phân vùng đệm riêng theo nhãn (vd: CARAMOS_SCRATCH) để giữ root chỉ-đọc hoàn toàn
@@ -105,7 +116,10 @@ if [ "$BACKEND" = "disk" ]; then
         modprobe ext4 2>/dev/null || true
         # Phân vùng gốc PHẢI giữ rw để loop device ghi được xuống scratch.img (tránh lỗi EROFS)
         mount -o remount,rw "${rootmnt}" 2>/dev/null || true
-        LOOP_DEV="$(losetup -f --show "$SCRATCH_IMG" 2>/dev/null || true)"
+        LOOP_DEV="$(losetup -f 2>/dev/null || true)"
+        if [ -n "$LOOP_DEV" ] && ! losetup "$LOOP_DEV" "$SCRATCH_IMG" 2>/dev/null; then
+            LOOP_DEV=""
+        fi
         if [ -n "$LOOP_DEV" ]; then
             if ! mount -t ext4 -o rw,noatime "$LOOP_DEV" /run/caramos-freeze/upper_fs 2>/dev/null; then
                 if command -v e2fsck >/dev/null 2>&1; then
@@ -150,13 +164,54 @@ if ! mount -t overlay overlay \
     -o "lowerdir=/run/caramos-freeze/lower,upperdir=/run/caramos-freeze/upper_fs/upper,workdir=/run/caramos-freeze/upper_fs/work" \
     "${rootmnt}"; then
     mount --move /run/caramos-freeze/lower "${rootmnt}"
+    umount /run/caramos-freeze/upper_fs 2>/dev/null || true
+    [ -n "$LOOP_DEV" ] && losetup -d "$LOOP_DEV" 2>/dev/null || true
     exit 0
 fi
 
-# Phơi điểm gắn vào /run (không có tiền tố ${rootmnt}) để /init chạy `mount -o move /run ${rootmnt}/run`
-# tự động giữ nguyên /run/caramos-freeze-lower và /run/caramos-freeze-upper trong hệ điều hành thật.
-mkdir -p /run/caramos-freeze-lower /run/caramos-freeze-upper
-mount --move /run/caramos-freeze/lower /run/caramos-freeze-lower 2>/dev/null || true
-mount --move /run/caramos-freeze/upper_fs /run/caramos-freeze-upper 2>/dev/null || true
-chmod 0700 /run/caramos-freeze-lower /run/caramos-freeze-upper 2>/dev/null || true
+# Gắn bền vững thư mục Bài tập (~/Bai-tap) nếu giáo viên bật PERSIST_HOMEWORK=1
+if [ "$PERSIST_HOMEWORK" = "1" ]; then
+    HW_ROOT="/run/caramos-freeze/lower/var/lib/caramos-homework"
+    if [ "$LOWER_RO" = "0" ] || [ -d "$HW_ROOT" ]; then
+        if [ ! -d "$HW_ROOT" ] && [ "$LOWER_RO" = "0" ]; then
+            mkdir -p "$HW_ROOT" 2>/dev/null || true
+            chmod 1777 "$HW_ROOT" 2>/dev/null || true
+        fi
+        if [ -d "$HW_ROOT" ]; then
+            for _h in "${rootmnt}/home/"*; do
+                [ -d "$_h" ] || continue
+                _user="$(basename "$_h")"
+                case "$_user" in
+                    lost+found|.*) continue ;;
+                esac
+                _hw_user="$HW_ROOT/$_user"
+                _dst="$_h/Bai-tap"
+                if [ ! -d "$_hw_user" ] && [ "$LOWER_RO" = "0" ]; then
+                    mkdir -p "$_hw_user" 2>/dev/null || true
+                    _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
+                    [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_hw_user" 2>/dev/null || true
+                fi
+                if [ -d "$_hw_user" ]; then
+                    mkdir -p "$_dst" 2>/dev/null || true
+                    _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
+                    [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_dst" 2>/dev/null || true
+                    mount --bind "$_hw_user" "$_dst" 2>/dev/null || true
+                fi
+            done
+        fi
+    fi
+fi
+
+# Giữ thư mục cha /run/caramos-freeze ở mode 0700 (tạo TRƯỚC khi mount) — TUYỆT ĐỐI KHÔNG
+# chmod lên mountpoint đã mount vì sẽ làm hỏng mode 0755 của / gốc trong chế độ disk-image!
+mkdir -p /run/caramos-freeze/upper
+mount --move /run/caramos-freeze/upper_fs /run/caramos-freeze/upper 2>/dev/null || true
+
+# Xuất tệp trạng thái chỉ-đọc (0644) để giao diện GUI không cần quyền root vẫn đọc được chính xác
+printf 'BACKEND=%s\nMODE=%s\nPERSIST_HOMEWORK=%s\n' "$ACTIVE_BACKEND" "$MODE" "$PERSIST_HOMEWORK" > /run/caramos-freeze.status 2>/dev/null || true
+chmod 0644 /run/caramos-freeze.status 2>/dev/null || true
+if [ -f /run/caramos-freeze/lower/etc/caramos-freeze.conf ]; then
+    cp /run/caramos-freeze/lower/etc/caramos-freeze.conf /run/caramos-freeze.next.conf 2>/dev/null || true
+    chmod 0644 /run/caramos-freeze.next.conf 2>/dev/null || true
+fi
 exit 0

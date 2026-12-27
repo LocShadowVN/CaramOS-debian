@@ -52,6 +52,7 @@ cpio
 zstd
 busybox
 unzip
+zip
 xz-utils
 pciutils
 usbutils

@@ -612,6 +612,51 @@ pub(crate) fn nearest_gnome_accent_name(hex: &str) -> &'static str {
     best
 }
 
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let body = hex.trim().strip_prefix('#')?;
+    if body.len() != 6 || !body.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(body.get(0..2)?, 16).ok()?;
+    let g = u8::from_str_radix(body.get(2..4)?, 16).ok()?;
+    let b = u8::from_str_radix(body.get(4..6)?, 16).ok()?;
+    Some((r, g, b))
+}
+
+fn render_shell_accent_css(hex: &str) -> String {
+    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((31, 79, 50));
+    format!(
+        "/* CaramOS Unified Accent Token ({h}) */\n\
+         .quick-toggle:checked,\n\
+         .quick-toggle-menu .icon-button:checked,\n\
+         .toggle-switch:checked,\n\
+         .button:default {{\n  background-color: {h};\n  color: #ffffff;\n}}\n\
+         .calendar-today {{\n  background-color: {h};\n  color: #ffffff;\n}}\n\
+         #panel .panel-button:active,\n\
+         #panel .panel-button:checked,\n\
+         #panel .panel-button:focus {{\n  box-shadow: inset 0 -2px 0 0 rgba({r}, {g}, {b}, 0.92);\n}}\n\
+         #panel .caramos-right-seg .panel-button:hover {{\n  background-color: rgba({r}, {g}, {b}, 0.16);\n}}\n",
+        h = hex,
+        r = r,
+        g = g,
+        b = b
+    )
+}
+
+fn rewrite_dtp_json_map(existing_raw: Option<&str>, new_val: serde_json::Value) -> String {
+    let trimmed = existing_raw.unwrap_or("").trim().trim_matches('\'');
+    let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
+        .unwrap_or_default();
+    map.insert("0".to_string(), new_val.clone());
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for k in keys {
+        map.insert(k, new_val.clone());
+    }
+    let json = serde_json::to_string(&serde_json::Value::Object(map))
+        .unwrap_or_else(|_| format!("{{\"0\":{}}}", new_val));
+    format!("'{}'", json)
+}
+
 fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
     if !is_valid_hex_color(hex) {
         return Err(CaramUiError::InvalidArgs(format!(
@@ -652,6 +697,30 @@ fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
     );
     atomic_write_bytes(&home.join(".config/gtk-4.0/gtk.css"), gtk4_css.as_bytes())?;
     atomic_write_bytes(&home.join(".config/gtk-3.0/gtk.css"), gtk3_css.as_bytes())?;
+
+    // Đồng bộ trực tiếp màu nhấn sang GNOME Shell, Dash-to-Panel & ArcMenu (hot-reload không restart Shell)
+    let shell_css = render_shell_accent_css(&norm);
+    atomic_write_bytes(
+        &home.join(".config/caramos/shell-accent.css"),
+        shell_css.as_bytes(),
+    )?;
+    let quoted_hex = format!("'{}'", norm);
+    for key in [
+        "/org/gnome/shell/extensions/dash-to-panel/dot-color-1",
+        "/org/gnome/shell/extensions/dash-to-panel/dot-color-2",
+        "/org/gnome/shell/extensions/dash-to-panel/dot-color-3",
+        "/org/gnome/shell/extensions/dash-to-panel/dot-color-4",
+    ] {
+        let _ = run_quiet("dconf", &["write", key, &quoted_hex]);
+    }
+    let _ = run_quiet(
+        "dconf",
+        &[
+            "write",
+            "/org/gnome/shell/extensions/arcmenu/menu-button-icon-color",
+            &quoted_hex,
+        ],
+    );
     Ok(())
 }
 
@@ -662,17 +731,36 @@ fn toggle_panel_layout() -> Result<(), CaramUiError> {
         .trim()
         .to_ascii_lowercase();
     let next = if current == "left" { "center" } else { "left" };
-    let dtp_positions = if next == "left" {
-        r##"'{"0":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":false,"position":"stackedBR"}]}'"##
+    let taskbar_pos = if next == "left" {
+        "stackedTL"
     } else {
-        r##"'{"0":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"centerMonitor"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":false,"position":"stackedBR"}]}'"##
+        "centerMonitor"
     };
+    let elem_arr = serde_json::json!([
+        {"element": "showAppsButton", "visible": false, "position": "stackedTL"},
+        {"element": "activitiesButton", "visible": false, "position": "stackedTL"},
+        {"element": "leftBox", "visible": true, "position": "stackedTL"},
+        {"element": "taskbar", "visible": true, "position": taskbar_pos},
+        {"element": "rightBox", "visible": true, "position": "stackedBR"},
+        {"element": "dateMenu", "visible": true, "position": "stackedBR"},
+        {"element": "systemMenu", "visible": true, "position": "stackedBR"},
+        {"element": "centerBox", "visible": true, "position": "stackedBR"},
+        {"element": "desktopButton", "visible": false, "position": "stackedBR"}
+    ]);
+    let existing = cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
+        ],
+    );
+    let dtp_positions = rewrite_dtp_json_map(existing.as_deref(), elem_arr);
     let _ = run_quiet(
         "dconf",
         &[
             "write",
             "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
-            dtp_positions,
+            &dtp_positions,
         ],
     );
     atomic_write_bytes(&state_file, format!("{}\n", next).as_bytes())
@@ -785,11 +873,13 @@ fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
                     "call",
                     "--session",
                     "--dest",
-                    "org.gnome.Shell.Screenshot",
+                    "org.freedesktop.portal.Desktop",
                     "--object-path",
-                    "/org/gnome/Shell/Screenshot",
+                    "/org/freedesktop/portal/desktop",
                     "--method",
-                    "org.gnome.Shell.Screenshot.InteractiveScreenshot",
+                    "org.freedesktop.portal.Screenshot.Screenshot",
+                    "",
+                    "{'interactive': <true>}",
                 ],
             ),
             DesktopEnv::Xfce => spawn_detached("xfce4-screenshooter", &["-r"]),
@@ -1215,6 +1305,8 @@ polkit.addRule(function(action, subject) {
                 Path::new("/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf"),
                 getty_dropin.as_bytes(),
             )?;
+            // Nạp lại cấu hình systemd ngay để getty@tty1.service nhận drop-in autologin trong lần boot đầu tiên
+            let _ = run_quiet("systemctl", &["daemon-reload"]);
         }
         _ => {
             let pam_autologin = Path::new("/etc/pam.d/lightdm-autologin");
@@ -1337,15 +1429,24 @@ pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
 }
 
 fn detect_root_parent_disk() -> Option<String> {
+    if let Ok(explicit) = env::var("CARAMOS_TARGET_DISK") {
+        let trimmed = explicit.trim();
+        if trimmed.starts_with("/dev/") {
+            return Some(trimmed.to_string());
+        }
+    }
     if let Some(src) = cmd_stdout("findmnt", &["-no", "SOURCE", "/"]) {
         if let Some(disk) = derive_parent_disk(&src) {
             return Some(disk);
         }
-    }
-    if let Some(pk) = cmd_stdout("lsblk", &["-no", "PKNAME", "/"]) {
-        let first = pk.lines().next().map(str::trim).unwrap_or("");
-        if !first.is_empty() {
-            return Some(format!("/dev/{}", first));
+        let clean_src = src.split_once('[').map(|(h, _)| h).unwrap_or(&src).trim();
+        if clean_src.starts_with("/dev/") {
+            if let Some(pk) = cmd_stdout("lsblk", &["-no", "PKNAME", clean_src]) {
+                let first = pk.lines().next().map(str::trim).unwrap_or("");
+                if !first.is_empty() {
+                    return Some(format!("/dev/{}", first));
+                }
+            }
         }
     }
     None
@@ -1761,6 +1862,21 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         );
     }
 
+    // Kích hoạt tự động Đóng băng ổ cứng + Kho Bài tập khi máy học sinh cài từ PXE có cờ `caramos.lab.autofreeze=1`
+    let edition_id = fs::read_to_string("/etc/caramos-edition")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    if edition_id == "education"
+        && cmdline
+            .split_whitespace()
+            .any(|tok| tok == "caramos.lab.autofreeze=1")
+    {
+        let freeze_cfg = "MODE=frozen\nBACKEND=disk\nTMPFS_SIZE=50%\nDISK_IMAGE_GB=4\nSCRATCH_LABEL=CARAMOS_SCRATCH\nPERSIST_HOMEWORK=1\n";
+        let _ = atomic_write_bytes(Path::new("/etc/caramos-freeze.conf"), freeze_cfg.as_bytes());
+    }
+
     run_install_bootloader()?;
     Ok(())
 }
@@ -1811,7 +1927,7 @@ pub(crate) fn parse_proc_status_is_root(raw: &str) -> bool {
     false
 }
 
-fn is_running_as_root() -> bool {
+pub(crate) fn is_running_as_root() -> bool {
     fs::read_to_string("/proc/self/status")
         .map(|raw| parse_proc_status_is_root(&raw))
         .unwrap_or(false)
@@ -2086,6 +2202,18 @@ pub fn run_calamares(
     let _ = xkb_cmd.status();
 
     let mut cmd = Command::new(calamares_bin);
+    let gfx =
+        crate::graphics_env::compute_graphics_env(&crate::graphics_env::probe_host_graphics());
+    let mut qt_software = false;
+    for (k, v) in &gfx.env_vars {
+        if k == "QT_QUICK_BACKEND" && v == "software" {
+            qt_software = true;
+        }
+        cmd.env(k, v);
+    }
+    if qt_software {
+        cmd.env("QT_XCB_GL_INTEGRATION", "none");
+    }
     cmd.env("HOME", "/root")
         .env("PATH", SYS_PATH)
         .env("DISPLAY", &eff_display)
@@ -2668,5 +2796,9 @@ mod tests {
         assert_eq!(nearest_gnome_accent_name("#ed5b00"), "orange");
         assert_eq!(nearest_gnome_accent_name("#1f4f32"), "green");
         assert_eq!(nearest_gnome_accent_name("#3584e4"), "blue");
+
+        let css = render_shell_accent_css("#2f7148");
+        assert!(css.contains("#2f7148"));
+        assert!(css.contains("rgba(47, 113, 72,"));
     }
 }

@@ -226,6 +226,7 @@ impl VirtualUsbDevice {
         &mut self,
         stream: &mut TcpStream,
         stop: &AtomicBool,
+        log_path: Option<&Path>,
     ) -> io::Result<()> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -259,7 +260,7 @@ impl VirtualUsbDevice {
                 stream.write_all(&rep)?;
                 self.capt.inbuf.clear();
                 self.capt.outq.clear();
-                self.run_urbs(stream, stop)?;
+                self.run_urbs(stream, stop, log_path)?;
             } else {
                 rep.extend_from_slice(&1u32.to_be_bytes());
                 stream.write_all(&rep)?;
@@ -268,14 +269,21 @@ impl VirtualUsbDevice {
         Ok(())
     }
 
-    fn run_urbs(&mut self, stream: &mut TcpStream, stop: &AtomicBool) -> io::Result<()> {
+    fn run_urbs(
+        &mut self,
+        stream: &mut TcpStream,
+        stop: &AtomicBool,
+        log_path: Option<&Path>,
+    ) -> io::Result<()> {
+        const MAX_URB_LEN: usize = 16 * 1024 * 1024;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
         let mut pending: VecDeque<(u32, usize)> = VecDeque::new();
+        let mut flushed = self.capt.logs.len();
         self.capt.log("USB", "attached");
 
         while !stop.load(Ordering::Relaxed) {
             let mut hdr = [0u8; 48];
-            match read_exact_or_timeout(stream, &mut hdr) {
+            match read_exact_or_timeout(stream, &mut hdr, stop) {
                 Ok(true) => {
                     let cmd = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
                     let seq = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
@@ -287,6 +295,10 @@ impl VirtualUsbDevice {
                                 hdr[24], hdr[25], hdr[26], hdr[27],
                             ]))
                             .unwrap_or(0);
+                            if length > MAX_URB_LEN {
+                                self.capt.log("USB", "rejected oversized URB");
+                                break;
+                            }
                             let mut data = Vec::new();
                             if direction == 0 && length > 0 {
                                 data.resize(length, 0);
@@ -346,15 +358,35 @@ impl VirtualUsbDevice {
                     break;
                 }
             }
+            if let Some(lp) = log_path {
+                while flushed < self.capt.logs.len() {
+                    CaptState::persist_log_line(lp, &self.capt.logs[flushed]);
+                    flushed += 1;
+                }
+            }
+        }
+        if let Some(lp) = log_path {
+            while flushed < self.capt.logs.len() {
+                CaptState::persist_log_line(lp, &self.capt.logs[flushed]);
+                flushed += 1;
+            }
         }
         self.capt.log("USB", "detached");
         Ok(())
     }
 }
 
-fn read_exact_or_timeout(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<bool> {
+fn read_exact_or_timeout(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    stop: &AtomicBool,
+) -> io::Result<bool> {
     let mut filled = 0usize;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while filled < buf.len() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         match stream.read(&mut buf[filled..]) {
             Ok(0) => {
                 return Err(io::Error::new(
@@ -366,6 +398,12 @@ fn read_exact_or_timeout(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<b
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 if filled == 0 {
                     return Ok(false);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        "partial header timeout",
+                    ));
                 }
             }
             Err(e) => return Err(e),
@@ -431,7 +469,7 @@ pub fn serve_loop(
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
-                let _ = dev.handle_connection(&mut stream, &stop);
+                let _ = dev.handle_connection(&mut stream, &stop, log_path);
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
