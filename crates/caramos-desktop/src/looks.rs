@@ -338,8 +338,9 @@ pub(crate) fn parse_xfce_look_edge(
     }
 }
 
-pub(crate) fn rewrite_dtp_json_map(
+pub fn rewrite_dtp_json_map_with_primary(
     existing_raw: Option<&str>,
+    primary_monitor: Option<&str>,
     new_val: serde_json::Value,
 ) -> String {
     let mut map = existing_raw
@@ -349,6 +350,12 @@ pub(crate) fn rewrite_dtp_json_map(
         })
         .unwrap_or_default();
     map.insert("0".to_string(), new_val.clone());
+    if let Some(pm) = primary_monitor
+        .map(|s| s.trim().trim_matches('\''))
+        .filter(|s| !s.is_empty())
+    {
+        map.entry(pm.to_string()).or_insert_with(|| new_val.clone());
+    }
     let keys: Vec<String> = map.keys().cloned().collect();
     for k in keys {
         map.insert(k, new_val.clone());
@@ -356,6 +363,14 @@ pub(crate) fn rewrite_dtp_json_map(
     let json = serde_json::to_string(&serde_json::Value::Object(map))
         .unwrap_or_else(|_| format!("{{\"0\":{}}}", new_val));
     format!("'{}'", json)
+}
+
+#[cfg(test)]
+pub(crate) fn rewrite_dtp_json_map(
+    existing_raw: Option<&str>,
+    new_val: serde_json::Value,
+) -> String {
+    rewrite_dtp_json_map_with_primary(existing_raw, None, new_val)
 }
 
 pub(crate) fn gnome_look_panel_metrics(profile: &LookProfile) -> (i32, i32, &'static str) {
@@ -409,6 +424,13 @@ fn apply_gnome_look_panels(profile: &LookProfile, home: &Path) {
         PanelEdge::Left => "LEFT",
     };
     let pos_val = format!("'{}'", edge_str);
+    let primary_monitor = read_cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/primary-monitor",
+        ],
+    );
     let existing_pos = read_cmd_stdout(
         "dconf",
         &[
@@ -416,7 +438,11 @@ fn apply_gnome_look_panels(profile: &LookProfile, home: &Path) {
             "/org/gnome/shell/extensions/dash-to-panel/panel-positions",
         ],
     );
-    let pos_map = rewrite_dtp_json_map(existing_pos.as_deref(), serde_json::json!(edge_str));
+    let pos_map = rewrite_dtp_json_map_with_primary(
+        existing_pos.as_deref(),
+        primary_monitor.as_deref(),
+        serde_json::json!(edge_str),
+    );
     dconf_write_raw(
         "/org/gnome/shell/extensions/dash-to-panel/panel-position",
         &pos_val,
@@ -449,7 +475,11 @@ fn apply_gnome_look_panels(profile: &LookProfile, home: &Path) {
             "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
         ],
     );
-    let elems_map = rewrite_dtp_json_map(existing_elems.as_deref(), elem_arr);
+    let elems_map = rewrite_dtp_json_map_with_primary(
+        existing_elems.as_deref(),
+        primary_monitor.as_deref(),
+        elem_arr,
+    );
     dconf_write_raw(
         "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
         &elems_map,

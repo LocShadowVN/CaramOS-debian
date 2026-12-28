@@ -79,6 +79,21 @@
   box-shadow: inset 1px 1px @caramos_island_ring, inset 0 -1px @caramos_island_ring;
 }
 
+#launcher-6 button {
+  padding: 0 6px;
+  color: @caramos_island_fg;
+}
+
+#launcher-6 button image {
+  color: @caramos_island_fg;
+}
+
+#launcher-6 button:hover,
+#launcher-6 button:active,
+#launcher-6 button:checked {
+  background-image: linear-gradient(@caramos_island_hover, @caramos_island_hover);
+}
+
 #showdesktop-button {
   border-radius: 0 20px 20px 0;
   padding-right: 8px;

@@ -1892,7 +1892,7 @@ fn configure_fastfetch_caramos_logo(rootfs: &Path, version: &str) -> Result<(), 
 fn configure_calamares_post_install(rootfs: &Path, version: &str) -> Result<(), CaramCtlError> {
     let install_desktop = format!(
         "[Desktop Entry]\nType=Application\nVersion=1.0\n\
-         Name=Cài đặt CaramOS {v}\n\
+         Name=Cài đặt CaramOS\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
          Exec=/usr/local/bin/caramos-ui launch-installer\n\
          Icon=calamares\n\
@@ -2949,19 +2949,24 @@ volumes-visible=false
                     &edu_dconf_dir.join("99-caramos-education-defaults"),
                     edu_dconf_body.as_bytes(),
                 );
-                // Cấy sẵn cấu hình panel (docklike-2.rc, whiskermenu-1.rc) vào /etc/skel để Live user & user mới có icon dock ngay
+                // Cấy sẵn toàn bộ cấu hình panel (docklike-2.rc, whiskermenu-1.rc, launcher-6/*) vào /etc/skel
                 let panel_src = self.rootfs_dir.join("etc/xdg/caramos-xfce/xfce4/panel");
                 let panel_skel = self.rootfs_dir.join("etc/skel/.config/xfce4/panel");
                 if panel_src.is_dir() {
                     let _ = fs::create_dir_all(&panel_skel);
-                    if let Ok(rd) = fs::read_dir(&panel_src) {
-                        for entry in rd.flatten() {
-                            let p = entry.path();
-                            if p.is_file() {
-                                if let Some(name) = p.file_name() {
-                                    let _ = fs::copy(&p, panel_skel.join(name));
-                                }
+                    for entry in walkdir::WalkDir::new(&panel_src)
+                        .into_iter()
+                        .filter_map(Result::ok)
+                    {
+                        if !entry.file_type().is_file() {
+                            continue;
+                        }
+                        if let Ok(rel) = entry.path().strip_prefix(&panel_src) {
+                            let dst = panel_skel.join(rel);
+                            if let Some(parent) = dst.parent() {
+                                let _ = fs::create_dir_all(parent);
                             }
+                            let _ = fs::copy(entry.path(), &dst);
                         }
                     }
                 }

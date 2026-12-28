@@ -199,7 +199,7 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
         "config/includes.edition/education/etc/xdg/caramos-xfce/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
     ))
     .unwrap();
-    assert!(xfwm_xml.contains("vblank_mode\" type=\"string\" value=\"auto\""));
+    assert!(xfwm_xml.contains("vblank_mode\" type=\"string\" value=\"xpresent\""));
 
     let session_xml = fs::read_to_string(root.join(
         "config/includes.edition/education/etc/xdg/caramos-xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml",

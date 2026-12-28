@@ -257,71 +257,143 @@ export default class CaramOSShellExtension extends Extension {
         this._signals.push([obj, id]);
     }
 
+    _getAllPanels() {
+        const panels = [];
+        const seen = new Set();
+        const add = panel => {
+            if (panel && !seen.has(panel)) {
+                seen.add(panel);
+                panels.push(panel);
+            }
+        };
+        add(Main.panel);
+        if (Array.isArray(global.dashToPanel?.panels)) {
+            for (const dtpPanel of global.dashToPanel.panels) {
+                add(dtpPanel?.panel);
+            }
+        }
+        return panels;
+    }
+
     _scheduleIslandSync() {
         if (this._idleSyncId) return;
         this._idleSyncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._idleSyncId = 0;
+            this._watchPanels();
+            this._syncDtpMultiMonitorSettings();
+            this._syncPanelTheme();
+            this._syncPanelLayoutClasses();
             this._syncLeftIslandClasses();
             this._updateRightIslandClasses();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _collectLeftPillButtons() {
-        const buttons = new Set();
-        const leftBox = Main.panel?._leftBox;
-        if (leftBox) {
-            for (const child of leftBox.get_children()) {
-                const inner = typeof child.get_child === 'function' ? child.get_child() : child;
-                if (inner && inner.visible) {
-                    buttons.add(inner);
-                }
+    _trackLeftPillActor(actor) {
+        if (!actor || this._leftPillActors.has(actor)) return;
+        this._leftPillActors.add(actor);
+        if (!this._leftPillDestroyIds) {
+            this._leftPillDestroyIds = new Map();
+        }
+        if (typeof actor.connect === 'function' && !this._leftPillDestroyIds.has(actor)) {
+            try {
+                const sigId = actor.connect('destroy', () => {
+                    this._leftPillDestroyIds?.delete(actor);
+                    this._leftPillActors?.delete(actor);
+                });
+                this._leftPillDestroyIds.set(actor, sigId);
+            } catch {
+                // Actor không hỗ trợ tín hiệu destroy
             }
         }
-        const statusArea = Main.panel?.statusArea || {};
-        for (const [key, actor] of Object.entries(statusArea)) {
-            if (/arcmenu/i.test(key) && actor && actor.visible) {
-                buttons.add(actor);
+    }
+
+    _untrackLeftPillActor(actor, removeClass = true) {
+        const sigId = this._leftPillDestroyIds?.get(actor);
+        if (sigId !== undefined) {
+            this._leftPillDestroyIds.delete(actor);
+            try {
+                actor.disconnect(sigId);
+            } catch {
+                // Actor đã bị hủy
+            }
+        }
+        this._leftPillActors?.delete(actor);
+        if (removeClass && actor) {
+            try {
+                actor.remove_style_class_name(LEFT_PILL_CLASS);
+            } catch {
+                // Actor đã bị hủy phía C
+            }
+        }
+    }
+
+    _collectLeftPillButtons() {
+        const buttons = new Set();
+        for (const panel of this._getAllPanels()) {
+            const leftBox = panel?._leftBox;
+            if (leftBox) {
+                try {
+                    for (const child of leftBox.get_children()) {
+                        const inner = typeof child.get_child === 'function' ? child.get_child() : child;
+                        if (inner && inner.visible) {
+                            buttons.add(inner);
+                        }
+                    }
+                } catch {
+                    // Hộp panel đang thay đổi khi chuyển màn hình
+                }
+            }
+            const statusArea = panel?.statusArea || {};
+            for (const [key, actor] of Object.entries(statusArea)) {
+                if (/arcmenu/i.test(key) && actor) {
+                    try {
+                        if (actor.visible) {
+                            buttons.add(actor);
+                        }
+                    } catch {
+                        // Actor ArcMenu đã bị hủy
+                    }
+                }
             }
         }
         return buttons;
     }
 
     _syncLeftIslandClasses() {
+        if (!this._leftPillActors) return;
         const buttons = this._collectLeftPillButtons();
-        for (const prev of this._leftPillActors) {
+        for (const prev of Array.from(this._leftPillActors)) {
             if (!buttons.has(prev)) {
-                try {
-                    prev.remove_style_class_name(LEFT_PILL_CLASS);
-                } catch {
-                    // Actor đã bị hủy
-                }
-                this._leftPillActors.delete(prev);
+                this._untrackLeftPillActor(prev, true);
             }
         }
         for (const btn of buttons) {
-            btn.add_style_class_name(LEFT_PILL_CLASS);
-            this._leftPillActors.add(btn);
-            const child = btn.get_first_child?.();
-            if (child) {
-                child.x_align = Clutter.ActorAlign.CENTER;
-                child.y_align = Clutter.ActorAlign.CENTER;
-                child.x_expand = true;
-                child.y_expand = true;
+            try {
+                btn.add_style_class_name(LEFT_PILL_CLASS);
+                this._trackLeftPillActor(btn);
+                const child = btn.get_first_child?.();
+                if (child) {
+                    child.x_align = Clutter.ActorAlign.CENTER;
+                    child.y_align = Clutter.ActorAlign.CENTER;
+                    child.x_expand = true;
+                    child.y_expand = true;
+                }
+            } catch {
+                this._untrackLeftPillActor(btn, false);
             }
         }
     }
 
     _clearLeftIslandClasses() {
-        for (const actor of this._leftPillActors || []) {
-            try {
-                actor.remove_style_class_name(LEFT_PILL_CLASS);
-            } catch {
-                // Actor đã bị hủy
-            }
+        for (const actor of Array.from(this._leftPillActors || [])) {
+            this._untrackLeftPillActor(actor, true);
         }
         if (this._leftPillActors) {
             this._leftPillActors.clear();
+        }
+        if (this._leftPillDestroyIds) {
+            this._leftPillDestroyIds.clear();
         }
     }
 
@@ -347,56 +419,69 @@ export default class CaramOSShellExtension extends Extension {
         this._connect(box, 'notify::visible', () => this._scheduleIslandSync());
     }
 
-    _getRightIslandActors() {
-        if (!Main.panel) return [];
+    _getRightIslandActors(panel) {
+        if (!panel) return [];
+        const sa = panel.statusArea || (panel === Main.panel ? Main.panel.statusArea : null);
         // Thứ tự khớp panel-element-positions (stackedBR): Tray/IME → Đồng hồ → QuickSettings → (?)
         return [
-            {actor: Main.panel._rightBox, isContainer: true},
-            {actor: Main.panel.statusArea?.dateMenu?.container, isContainer: false},
-            {actor: Main.panel.statusArea?.quickSettings?.container, isContainer: false},
-            {actor: Main.panel._centerBox, isContainer: true},
+            {actor: panel._rightBox, isContainer: true},
+            {actor: sa?.dateMenu?.container, isContainer: false},
+            {actor: sa?.quickSettings?.container, isContainer: false},
+            {actor: panel._centerBox, isContainer: true},
         ];
     }
 
     _clearRightIslandClasses() {
-        for (const {actor} of this._getRightIslandActors()) {
-            if (!actor) continue;
-            for (const cls of RIGHT_PILL_CLASSES) {
-                actor.remove_style_class_name(cls);
+        for (const panel of this._getAllPanels()) {
+            for (const {actor} of this._getRightIslandActors(panel)) {
+                if (!actor) continue;
+                try {
+                    for (const cls of RIGHT_PILL_CLASSES) {
+                        actor.remove_style_class_name(cls);
+                    }
+                } catch {
+                    // Actor đã bị hủy
+                }
             }
         }
     }
 
     _updateRightIslandClasses() {
-        const entries = this._getRightIslandActors();
-        const active = [];
-        for (const {actor, isContainer} of entries) {
-            if (!actor) continue;
-            for (const cls of RIGHT_PILL_CLASSES) {
-                actor.remove_style_class_name(cls);
+        for (const panel of this._getAllPanels()) {
+            const entries = this._getRightIslandActors(panel);
+            const active = [];
+            for (const {actor, isContainer} of entries) {
+                if (!actor) continue;
+                try {
+                    for (const cls of RIGHT_PILL_CLASSES) {
+                        actor.remove_style_class_name(cls);
+                    }
+                    const isHelpBox = panel === Main.panel && actor === panel._centerBox && Boolean(this._helpIndicator?.visible);
+                    const shown = isHelpBox || (isContainer ? hasVisibleContent(actor) : Boolean(actor.visible));
+                    if (shown) {
+                        active.push(actor);
+                    }
+                } catch {
+                    // Actor có thể đã bị hủy khi rút màn hình phụ
+                }
             }
-            const isHelpBox = actor === Main.panel?._centerBox && Boolean(this._helpIndicator?.visible);
-            const shown = isHelpBox || (isContainer ? hasVisibleContent(actor) : Boolean(actor.visible));
-            if (shown) {
-                active.push(actor);
+            if (active.length === 0) continue;
+            if (active.length === 1) {
+                active[0].add_style_class_name('caramos-right-seg');
+                active[0].add_style_class_name('caramos-right-only');
+                continue;
             }
+            active.forEach((actor, idx) => {
+                actor.add_style_class_name('caramos-right-seg');
+                if (idx === 0) {
+                    actor.add_style_class_name('caramos-right-first');
+                } else if (idx === active.length - 1) {
+                    actor.add_style_class_name('caramos-right-last');
+                } else {
+                    actor.add_style_class_name('caramos-right-mid');
+                }
+            });
         }
-        if (active.length === 0) return;
-        if (active.length === 1) {
-            active[0].add_style_class_name('caramos-right-seg');
-            active[0].add_style_class_name('caramos-right-only');
-            return;
-        }
-        active.forEach((actor, idx) => {
-            actor.add_style_class_name('caramos-right-seg');
-            if (idx === 0) {
-                actor.add_style_class_name('caramos-right-first');
-            } else if (idx === active.length - 1) {
-                actor.add_style_class_name('caramos-right-last');
-            } else {
-                actor.add_style_class_name('caramos-right-mid');
-            }
-        });
     }
 
     _syncExtensionThemes(isDark) {
@@ -464,19 +549,137 @@ export default class CaramOSShellExtension extends Extension {
         }
     }
 
+    _syncDtpMultiMonitorSettings() {
+        if (this._syncingDtpMap || !this._dtpSettings) return;
+        const mapKeys = ['panel-element-positions', 'panel-positions', 'panel-sizes', 'panel-lengths'];
+        const knownIds = new Set(['0']);
+        try {
+            if (settingsHasKey(this._dtpSettings, 'primary-monitor')) {
+                const primaryId = (this._dtpSettings.get_string('primary-monitor') || '').trim();
+                if (primaryId) knownIds.add(primaryId);
+            }
+            const monitorCount = Array.isArray(Main.layoutManager?.monitors)
+                ? Main.layoutManager.monitors.length
+                : 0;
+            for (let i = 0; i < monitorCount; i += 1) {
+                knownIds.add(String(i));
+            }
+            if (Array.isArray(global.dashToPanel?.panels)) {
+                for (const dtpPanel of global.dashToPanel.panels) {
+                    const idx = dtpPanel?.monitor?.index;
+                    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) {
+                        knownIds.add(String(idx));
+                    }
+                }
+            }
+            const parsedMaps = {};
+            for (const key of mapKeys) {
+                if (!settingsHasKey(this._dtpSettings, key)) continue;
+                const raw = this._dtpSettings.get_string(key);
+                if (!raw || !raw.trim().startsWith('{')) continue;
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    parsedMaps[key] = parsed;
+                    for (const k of Object.keys(parsed)) {
+                        if (k) knownIds.add(k);
+                    }
+                }
+            }
+            if (knownIds.size <= 1) return;
+            const primaryId = settingsHasKey(this._dtpSettings, 'primary-monitor')
+                ? (this._dtpSettings.get_string('primary-monitor') || '').trim()
+                : '';
+            this._syncingDtpMap = true;
+            for (const [key, map] of Object.entries(parsedMaps)) {
+                const base = (primaryId && Object.prototype.hasOwnProperty.call(map, primaryId))
+                    ? map[primaryId]
+                    : (Object.prototype.hasOwnProperty.call(map, '0') ? map['0'] : Object.values(map)[0]);
+                if (base === undefined) continue;
+                let changed = false;
+                for (const id of knownIds) {
+                    if (!Object.prototype.hasOwnProperty.call(map, id)) {
+                        map[id] = base;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    this._dtpSettings.set_string(key, JSON.stringify(map));
+                }
+            }
+        } catch {
+            // Không chặn vòng lặp đồng bộ panel khi JSON Dash-to-Panel đang cập nhật
+        } finally {
+            this._syncingDtpMap = false;
+        }
+    }
+
+    _watchPanel(panel) {
+        if (!panel || !this._watchedPanels || this._watchedPanels.has(panel)) return;
+        this._watchedPanels.add(panel);
+        try {
+            panel.add_style_class_name('caramos-island-shell');
+            this._watchBoxChildren(panel._rightBox);
+            this._watchBoxChildren(panel._centerBox);
+            this._watchBoxChildren(panel._leftBox);
+            const sa = panel.statusArea || (panel === Main.panel ? Main.panel.statusArea : null);
+            this._connect(sa?.dateMenu?.container, 'notify::visible', () =>
+                this._scheduleIslandSync()
+            );
+            this._connect(sa?.quickSettings?.container, 'notify::visible', () =>
+                this._scheduleIslandSync()
+            );
+            this._connect(panel, 'child-added', () => this._scheduleIslandSync());
+            this._connect(panel, 'child-removed', () => this._scheduleIslandSync());
+            this._connect(panel, 'style-changed', () => {
+                if (panel === Main.panel) {
+                    const nowDtp = panel.has_style_class_name('dashtopanelMainPanel');
+                    if (nowDtp !== this._lastDtpActive) {
+                        this._lastDtpActive = nowDtp;
+                        this._scheduleIslandSync();
+                    }
+                }
+            });
+        } catch {
+            // Panel phụ có thể vừa bị hủy khi đổi cấu hình màn hình
+        }
+    }
+
+    _watchPanels() {
+        if (!this._dtpSignalConnected && global.dashToPanel && typeof global.dashToPanel.connect === 'function') {
+            this._dtpSignalConnected = true;
+            this._connect(global.dashToPanel, 'panels-created', () => {
+                this._watchPanels();
+                this._syncDtpMultiMonitorSettings();
+                this._syncPanelTheme();
+                this._syncPanelLayoutClasses();
+                this._scheduleIslandSync();
+            });
+        }
+        for (const panel of this._getAllPanels()) {
+            this._watchPanel(panel);
+        }
+    }
+
     _syncPanelTheme() {
-        if (!Main.panel || !this._ifaceSettings) return;
+        if (!this._ifaceSettings) return;
         const isDark = this._ifaceSettings.get_string('color-scheme') === 'prefer-dark';
-        if (isDark) {
-            Main.panel.remove_style_class_name('caramos-island-light');
-        } else {
-            Main.panel.add_style_class_name('caramos-island-light');
+        for (const panel of this._getAllPanels()) {
+            try {
+                panel.add_style_class_name('caramos-island-shell');
+                if (isDark) {
+                    panel.remove_style_class_name('caramos-island-light');
+                } else {
+                    panel.add_style_class_name('caramos-island-light');
+                }
+            } catch {
+                // Bỏ qua nếu panel đã bị hủy
+            }
         }
         this._syncExtensionThemes(isDark);
     }
 
     _syncPanelLayoutClasses() {
-        if (!Main.panel || !this._dtpSettings) return;
+        if (!this._dtpSettings) return;
         let isVertical = false;
         let isCompact = false;
         let isFullbar = false;
@@ -521,20 +724,30 @@ export default class CaramOSShellExtension extends Extension {
         } catch {
             // Bỏ qua nếu không đọc được panel-top-bottom-margins
         }
-        const toggle = (cls, on) => {
-            if (on) Main.panel.add_style_class_name(cls);
-            else Main.panel.remove_style_class_name(cls);
-        };
-        toggle('caramos-panel-vertical', isVertical);
-        toggle('caramos-panel-compact', isCompact);
-        toggle('caramos-panel-fullbar', isFullbar);
+        for (const panel of this._getAllPanels()) {
+            try {
+                const toggle = (cls, on) => {
+                    if (on) panel.add_style_class_name(cls);
+                    else panel.remove_style_class_name(cls);
+                };
+                toggle('caramos-panel-vertical', isVertical);
+                toggle('caramos-panel-compact', isCompact);
+                toggle('caramos-panel-fullbar', isFullbar);
+            } catch {
+                // Bỏ qua nếu panel đã bị hủy
+            }
+        }
     }
 
     enable() {
         this._signals = [];
         this._timeouts = [];
         this._watchedChildren = new WeakSet();
+        this._watchedPanels = new WeakSet();
         this._leftPillActors = new Set();
+        this._leftPillDestroyIds = new Map();
+        this._dtpSignalConnected = false;
+        this._syncingDtpMap = false;
         this._lastDtpActive = false;
         this._idleSyncId = 0;
 
@@ -548,25 +761,16 @@ export default class CaramOSShellExtension extends Extension {
         }
 
         if (Main.panel) {
-            Main.panel.add_style_class_name('caramos-island-shell');
             this._lastDtpActive = Main.panel.has_style_class_name('dashtopanelMainPanel');
-            this._watchBoxChildren(Main.panel._rightBox);
-            this._watchBoxChildren(Main.panel._centerBox);
-            this._watchBoxChildren(Main.panel._leftBox);
-            this._connect(Main.panel.statusArea?.dateMenu?.container, 'notify::visible', () =>
-                this._scheduleIslandSync()
-            );
-            this._connect(Main.panel.statusArea?.quickSettings?.container, 'notify::visible', () =>
-                this._scheduleIslandSync()
-            );
-            this._connect(Main.panel, 'child-added', () => this._scheduleIslandSync());
-            this._connect(Main.panel, 'child-removed', () => this._scheduleIslandSync());
-            this._connect(Main.panel, 'style-changed', () => {
-                const nowDtp = Main.panel.has_style_class_name('dashtopanelMainPanel');
-                if (nowDtp !== this._lastDtpActive) {
-                    this._lastDtpActive = nowDtp;
-                    this._scheduleIslandSync();
-                }
+        }
+        this._watchPanels();
+        if (Main.layoutManager) {
+            this._connect(Main.layoutManager, 'monitors-changed', () => {
+                this._watchPanels();
+                this._syncDtpMultiMonitorSettings();
+                this._syncPanelTheme();
+                this._syncPanelLayoutClasses();
+                this._scheduleIslandSync();
             });
         }
 
@@ -584,18 +788,21 @@ export default class CaramOSShellExtension extends Extension {
         if (this._dtpSettings && settingsHasKey(this._dtpSettings, 'panel-element-positions')) {
             this._connect(this._dtpSettings, 'changed::panel-element-positions', () => {
                 this._quickIndicator?._toggle?.syncFromDtp(this._dtpSettings);
+                this._syncDtpMultiMonitorSettings();
                 this._scheduleIslandSync();
             });
             this._quickIndicator?._toggle?.syncFromDtp(this._dtpSettings);
         }
-        for (const key of ['panel-positions', 'panel-position', 'panel-sizes', 'panel-size', 'panel-top-bottom-margins']) {
+        for (const key of ['panel-positions', 'panel-position', 'panel-sizes', 'panel-size', 'panel-lengths', 'panel-top-bottom-margins']) {
             if (this._dtpSettings && settingsHasKey(this._dtpSettings, key)) {
                 this._connect(this._dtpSettings, `changed::${key}`, () => {
+                    this._syncDtpMultiMonitorSettings();
                     this._syncPanelLayoutClasses();
                     this._scheduleIslandSync();
                 });
             }
         }
+        this._syncDtpMultiMonitorSettings();
         this._syncPanelLayoutClasses();
         this._initAccentStylesheetWatch();
 
@@ -603,6 +810,10 @@ export default class CaramOSShellExtension extends Extension {
         for (const delayMs of [400, 1200, 3000, 5500]) {
             const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
                 this._timeouts = this._timeouts.filter(id => id !== tid);
+                this._watchPanels();
+                this._syncDtpMultiMonitorSettings();
+                this._syncPanelTheme();
+                this._syncPanelLayoutClasses();
                 this._syncLeftIslandClasses();
                 this._updateRightIslandClasses();
                 return GLib.SOURCE_REMOVE;
@@ -678,6 +889,9 @@ export default class CaramOSShellExtension extends Extension {
         }
         this._signals = [];
         this._watchedChildren = null;
+        this._watchedPanels = null;
+        this._dtpSignalConnected = false;
+        this._syncingDtpMap = false;
 
         this._ifaceSettings = null;
         this._arcSettings = null;
@@ -686,14 +900,19 @@ export default class CaramOSShellExtension extends Extension {
 
         this._clearLeftIslandClasses();
         this._leftPillActors = null;
+        this._leftPillDestroyIds = null;
         this._clearRightIslandClasses();
 
-        if (Main.panel) {
-            Main.panel.remove_style_class_name('caramos-island-shell');
-            Main.panel.remove_style_class_name('caramos-island-light');
-            Main.panel.remove_style_class_name('caramos-panel-vertical');
-            Main.panel.remove_style_class_name('caramos-panel-compact');
-            Main.panel.remove_style_class_name('caramos-panel-fullbar');
+        for (const panel of this._getAllPanels()) {
+            try {
+                panel.remove_style_class_name('caramos-island-shell');
+                panel.remove_style_class_name('caramos-island-light');
+                panel.remove_style_class_name('caramos-panel-vertical');
+                panel.remove_style_class_name('caramos-panel-compact');
+                panel.remove_style_class_name('caramos-panel-fullbar');
+            } catch {
+                // Panel có thể đã bị hủy
+            }
         }
         if (this._quickIndicator) {
             this._quickIndicator.destroy();

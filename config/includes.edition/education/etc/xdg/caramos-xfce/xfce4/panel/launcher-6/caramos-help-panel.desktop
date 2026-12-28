@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Trợ giúp CaramOS
+Comment=Góp ý, tra cứu hướng dẫn và chẩn đoán nhanh CaramOS
+Exec=/usr/local/bin/caramos-help
+Icon=dialog-question-symbolic
+Terminal=false
+StartupNotify=true

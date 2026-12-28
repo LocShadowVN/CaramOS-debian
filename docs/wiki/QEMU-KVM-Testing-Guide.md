@@ -44,9 +44,12 @@ qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=./OVMF_VARS_caramos.fd \
   -drive file=./caramos-desktop.qcow2,if=virtio,format=qcow2,bootindex=2 \
-  -drive file="$ISO",media=cdrom,readonly=on,bootindex=1 \
-  -device virtio-vga-gl \
-  -display gtk,gl=on \
+  -drive file="$ISO",if=none,id=cd0,media=cdrom,readonly=on \
+  -device ide-cd,drive=cd0,bootindex=1 \
+  -vga none \
+  -device virtio-gpu-pci,edid=on,xres=1920,yres=1080 \
+  -display gtk \
+  -full-screen \
   -device qemu-xhci \
   -device usb-tablet \
   -device virtio-net-pci,netdev=net0 \
@@ -54,7 +57,7 @@ qemu-system-x86_64 \
   -device virtio-rng-pci
 ```
 
-> **Mẹo sau khi cài xong vào ổ ảo `caramos-desktop.qcow2`:** Chỉ cần bỏ dòng `-drive file="$ISO",...` (hoặc đổi `bootindex=1` sang ổ `.qcow2`) để boot thẳng từ hệ thống đã cài thay vì Live USB!
+> **Mẹo QEMU:** Bấm **`Ctrl + Alt + F`** để bật/tắt chế độ toàn màn hình (`-full-screen`). Tham số `-vga none -device virtio-gpu-pci,...` giúp loại bỏ card VGA ảo thứ 2 gây ra chế độ đa màn hình ma trên QEMU. Sau khi cài xong vào ổ ảo `caramos-desktop.qcow2`, bỏ cặp dòng `cd0`/`ide-cd` (hoặc đổi `bootindex=1` sang ổ `.qcow2`) để boot thẳng từ ổ cứng.
 
 ---
 
@@ -72,8 +75,12 @@ qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=./OVMF_VARS_edu.fd \
   -drive file=./caramos-edu.qcow2,if=virtio,format=qcow2,bootindex=2 \
-  -drive file="$ISO",media=cdrom,readonly=on,bootindex=1 \
-  -device virtio-vga -display gtk \
+  -drive file="$ISO",if=none,id=cd0,media=cdrom,readonly=on \
+  -device ide-cd,drive=cd0,bootindex=1 \
+  -vga none \
+  -device virtio-gpu-pci,edid=on,xres=1920,yres=1080 \
+  -display gtk \
+  -full-screen \
   -device qemu-xhci -device usb-tablet \
   -device virtio-net-pci,netdev=net0 -netdev user,id=net0 \
   -device virtio-rng-pci
@@ -97,7 +104,8 @@ qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=./OVMF_VARS_server.fd \
   -drive file=./caramos-server.qcow2,if=virtio,format=qcow2,bootindex=2 \
-  -drive file="$ISO",media=cdrom,readonly=on,bootindex=1 \
+  -drive file="$ISO",if=none,id=cd0,media=cdrom,readonly=on \
+  -device ide-cd,drive=cd0,bootindex=1 \
   -device virtio-net-pci,netdev=net0 \
   -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::9090-:9090 \
   -device virtio-rng-pci

@@ -676,7 +676,7 @@ userShell: /bin/bash
 
     let install_desktop = format!(
         "[Desktop Entry]\nType=Application\nVersion=1.0\n\
-         Name=Cài đặt CaramOS {v}\n\
+         Name=Cài đặt CaramOS\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
          Exec=/usr/local/bin/caramos-ui launch-installer\n\
          Icon=calamares\n\

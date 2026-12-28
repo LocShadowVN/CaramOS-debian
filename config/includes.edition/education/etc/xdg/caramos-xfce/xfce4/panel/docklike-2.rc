@@ -1,5 +1,5 @@
 [user]
-pinned=firefox-esr.desktop;nemo.desktop;caramos-app-center.desktop;caramos-settings.desktop;caramos-driver-check.desktop;caramos-freeze.desktop;xfce4-terminal.desktop
+pinned=/usr/share/applications/firefox-esr.desktop;/usr/share/applications/nemo.desktop;/usr/share/applications/caramos-app-center.desktop;/usr/share/applications/caramos-settings.desktop;/usr/share/applications/caramos-driver-check.desktop;/usr/share/applications/caramos-freeze.desktop;/usr/share/applications/xfce4-terminal.desktop;
 indicatorStyle=0
 inactiveIndicatorStyle=0
 indicatorOrientation=0

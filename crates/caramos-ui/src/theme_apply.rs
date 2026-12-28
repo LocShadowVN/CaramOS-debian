@@ -289,8 +289,8 @@ fn sync_xdg_office_templates(home: &Path) {
     let _ = fs::write(&marker, b"1\n");
 }
 
-/// Đồng bộ cấu hình panel XFCE (docklike-2.rc, whiskermenu-1.rc) vào `~/.config/xfce4/panel`
-/// và sửa lỗi đảo giữa rỗng nếu `pinned=` bị thiếu/trống. Chỉ khởi động lại panel khi thực sự vá tệp.
+/// Đồng bộ đệ quy cấu hình panel XFCE (docklike-2.rc, whiskermenu-1.rc, launcher-6/*) vào `~/.config/xfce4/panel`
+/// và sửa lỗi đảo giữa rỗng/đường dẫn tương đối hoặc thiếu nút `?` ở `plugin-6`.
 fn sync_xfce_panel_configs(home: &Path) {
     let sys_panel = Path::new("/etc/xdg/caramos-xfce/xfce4/panel");
     if !sys_panel.is_dir() {
@@ -299,35 +299,86 @@ fn sync_xfce_panel_configs(home: &Path) {
     let user_panel = home.join(".config/xfce4/panel");
     let _ = fs::create_dir_all(&user_panel);
     let mut _changed = false;
-    if let Ok(rd) = fs::read_dir(sys_panel) {
-        for entry in rd.flatten() {
-            let src = entry.path();
-            if !src.is_file() {
-                continue;
+    for entry in walkdir::WalkDir::new(sys_panel)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let src = entry.path();
+        let Ok(rel) = src.strip_prefix(sys_panel) else {
+            continue;
+        };
+        let dst = user_panel.join(rel);
+        let is_docklike = rel == Path::new("docklike-2.rc");
+        let needs_repair = if !dst.is_file() {
+            true
+        } else if is_docklike {
+            fs::read_to_string(&dst)
+                .map(|raw| {
+                    let pinned_val = raw
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("pinned="))
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if pinned_val.is_empty() {
+                        return true;
+                    }
+                    pinned_val
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|tok| !tok.is_empty())
+                        .any(|tok| !tok.starts_with('/'))
+                })
+                .unwrap_or(true)
+        } else {
+            false
+        };
+        if needs_repair {
+            if let Some(parent) = dst.parent() {
+                let _ = fs::create_dir_all(parent);
             }
-            let Some(name) = src.file_name() else {
-                continue;
-            };
-            let dst = user_panel.join(name);
-            let needs_repair = if !dst.is_file() {
-                true
-            } else if name == "docklike-2.rc" {
-                fs::read_to_string(&dst)
-                    .map(|raw| {
-                        let pinned_val = raw
-                            .lines()
-                            .find_map(|l| l.trim().strip_prefix("pinned="))
-                            .map(str::trim)
-                            .unwrap_or("");
-                        pinned_val.is_empty()
-                    })
-                    .unwrap_or(true)
-            } else {
-                false
-            };
-            if needs_repair && fs::copy(&src, &dst).is_ok() {
+            if fs::copy(src, &dst).is_ok() {
                 _changed = true;
             }
+        }
+    }
+    if user_panel
+        .join("launcher-6/caramos-help-panel.desktop")
+        .is_file()
+    {
+        let items_missing = Command::new("xfconf-query")
+            .args(["-c", "xfce4-panel", "-p", "/plugins/plugin-6/items"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|out| {
+                if !out.status.success() {
+                    return true;
+                }
+                let text = String::from_utf8_lossy(&out.stdout);
+                !text.contains(".desktop")
+            })
+            .unwrap_or(false);
+        if items_missing {
+            let _ = Command::new("xfconf-query")
+                .args([
+                    "-c",
+                    "xfce4-panel",
+                    "-p",
+                    "/plugins/plugin-6/items",
+                    "--create",
+                    "-a",
+                    "-t",
+                    "string",
+                    "-s",
+                    "caramos-help-panel.desktop",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
     }
     // Không gọi `xfce4-panel --restart` trong lúc phiên autostart đang bắt tay XSMP/ICE

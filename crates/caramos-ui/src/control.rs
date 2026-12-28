@@ -643,11 +643,21 @@ fn render_shell_accent_css(hex: &str) -> String {
     )
 }
 
-fn rewrite_dtp_json_map(existing_raw: Option<&str>, new_val: serde_json::Value) -> String {
+fn rewrite_dtp_json_map(
+    existing_raw: Option<&str>,
+    primary_monitor: Option<&str>,
+    new_val: serde_json::Value,
+) -> String {
     let trimmed = existing_raw.unwrap_or("").trim().trim_matches('\'');
     let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
         .unwrap_or_default();
     map.insert("0".to_string(), new_val.clone());
+    if let Some(pm) = primary_monitor
+        .map(|s| s.trim().trim_matches('\''))
+        .filter(|s| !s.is_empty())
+    {
+        map.entry(pm.to_string()).or_insert_with(|| new_val.clone());
+    }
     let keys: Vec<String> = map.keys().cloned().collect();
     for k in keys {
         map.insert(k, new_val.clone());
@@ -747,6 +757,13 @@ fn toggle_panel_layout() -> Result<(), CaramUiError> {
         {"element": "centerBox", "visible": true, "position": "stackedBR"},
         {"element": "desktopButton", "visible": false, "position": "stackedBR"}
     ]);
+    let primary_monitor = cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/primary-monitor",
+        ],
+    );
     let existing = cmd_stdout(
         "dconf",
         &[
@@ -754,7 +771,8 @@ fn toggle_panel_layout() -> Result<(), CaramUiError> {
             "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
         ],
     );
-    let dtp_positions = rewrite_dtp_json_map(existing.as_deref(), elem_arr);
+    let dtp_positions =
+        rewrite_dtp_json_map(existing.as_deref(), primary_monitor.as_deref(), elem_arr);
     let _ = run_quiet(
         "dconf",
         &[
