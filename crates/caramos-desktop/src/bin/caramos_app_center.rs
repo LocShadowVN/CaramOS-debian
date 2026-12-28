@@ -17,10 +17,11 @@
 
 use caramos_desktop::deb_pkg::{
     format_kib_human, inspect_deb_file, is_protected_system_package, list_installed_packages,
-    preview_apt_autoremove, sanitize_apt_search_query, search_apt_repository,
+    preview_apt_autoremove, sanitize_apt_search_query, search_apt_repository_filtered,
     simulate_deb_install_with_relation, stage_deb_for_pkexec, AptSearchResult, AutoremovePreview,
     DebInstallRelation, DebPackageInfo, DebSimulationResult, InstalledPkgInfo, PkgSource,
 };
+use caramos_desktop::indexer_client;
 use caramos_desktop::{
     apply_gtk_renderer_guard, build_caramos_logo_image, detect_installed_catalog_ids,
     download_direct_deb_to_tmp, download_github_deb_to_tmp, fetch_flathub_app_meta,
@@ -29,9 +30,10 @@ use caramos_desktop::{
     is_live_environment, launch_caramos_help_bug, matches_vietnamese_query, open_external_url,
     parse_install_link, remove_flatpak_app, remove_github_appimage, run_privileged_apt_autoremove,
     run_privileged_apt_batch, run_privileged_apt_fix_broken, run_privileged_apt_install,
-    run_privileged_apt_remove, run_privileged_deb_install, snapshot_installed_debs,
-    split_batch_args, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta, InstallSource,
-    StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
+    run_privileged_apt_remove, run_privileged_deb_install, search_flathub_apps,
+    snapshot_installed_debs, split_batch_args, AppCategory, AppEntry, CaramDesktopError,
+    FlathubAppMeta, FlathubSearchHit, InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG,
+    CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -411,9 +413,25 @@ fn main() -> ExitCode {
     }
     if matches!(args.get(1).map(String::as_str), Some("--help") | Some("-h")) {
         println!(
-            "caramos-app-center [--first-boot] [--install-deb TỆP.deb] [--packages] [--open-document TỆP...] [caramos-app://install/ID]"
+            "caramos-app-center [--first-boot] [--quick-search] [--install-deb TỆP.deb] [--packages] [--open-document TỆP...] [caramos-app://install/ID]"
         );
         return ExitCode::SUCCESS;
+    }
+
+    if args.iter().any(|a| a == "--quick-search") {
+        let qs_app = adw::Application::builder()
+            .application_id("org.caramos.QuickSearch")
+            .build();
+        qs_app.connect_activate(|application| {
+            install_caramos_css();
+            build_quick_search_window(application);
+        });
+        let qs_args = vec![args.first().cloned().unwrap_or_default()];
+        return if qs_app.run_with_args(&qs_args) == glib::ExitCode::SUCCESS {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
 
     if args.iter().any(|a| a == "--first-boot") {
@@ -888,6 +906,23 @@ fn build_main_window(
     let sections_box = gtk4::Box::new(gtk4::Orientation::Vertical, 22);
     browse_inner.append(&sections_box);
 
+    // Kết quả trực tiếp từ Flathub & Kho Debian 13 (chỉ ứng dụng chính) khi người dùng gõ tìm kiếm
+    let live_search_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    live_search_box.set_visible(false);
+    let flathub_live_header = text_label("Flathub (tìm trực tiếp)", &["section-title"]);
+    let flathub_live_status = text_label("", &["dim-label", "secondary"]);
+    let flathub_live_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    let debian_live_header = text_label("Kho Debian 13 (chỉ ứng dụng chính)", &["section-title"]);
+    let debian_live_status = text_label("", &["dim-label", "secondary"]);
+    let debian_live_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    live_search_box.append(&flathub_live_header);
+    live_search_box.append(&flathub_live_status);
+    live_search_box.append(&flathub_live_box);
+    live_search_box.append(&debian_live_header);
+    live_search_box.append(&debian_live_status);
+    live_search_box.append(&debian_live_box);
+    browse_inner.append(&live_search_box);
+
     // Thanh mở kho ứng dụng web VNLF
     let more_btn = gtk4::Button::new();
     more_btn.add_css_class("flat");
@@ -1185,6 +1220,9 @@ fn build_main_window(
     pkg_filter_row.append(&flt_flatpak_btn);
     pkg_filter_row.append(&flt_all_apt_btn);
     pkg_filter_row.append(&flt_repo_btn);
+    let pkg_include_tech_chk = gtk4::CheckButton::with_label("Hiện cả gói kỹ thuật / thư viện");
+    pkg_include_tech_chk.set_margin_start(8);
+    pkg_filter_row.append(&pkg_include_tech_chk);
     pkg_hero.append(&pkg_filter_row);
     pkg_vbox.append(&pkg_hero);
 
@@ -1859,13 +1897,291 @@ fn build_main_window(
         });
     }
 
-    // Tìm kiếm tiếng Việt có dấu / không dấu
+    // Tìm kiếm tiếng Việt có dấu / không dấu + dò song song kho Flathub & Debian 13 (chỉ ứng dụng chính)
     {
+        let search_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
         let state_s = Rc::clone(&state);
         let rebuild_s = Rc::clone(&rebuild_sections);
+        let live_box = live_search_box.clone();
+        let fp_status = flathub_live_status.clone();
+        let fp_list = flathub_live_box.clone();
+        let deb_status = debian_live_status.clone();
+        let deb_list = debian_live_box.clone();
+        let worker_live = Rc::clone(&start_worker);
+        let win_live = window.clone();
+        let done_live = Rc::clone(&pending_done_desktop_id);
+        let fp_banner_live = flatpak_banner.clone();
         search_entry.connect_search_changed(move |entry| {
-            state_s.borrow_mut().search_query = entry.text().to_string();
+            let query = entry.text().trim().to_string();
+            state_s.borrow_mut().search_query = query.clone();
             rebuild_s();
+
+            let next_gen = search_gen.get().wrapping_add(1);
+            search_gen.set(next_gen);
+            if query.chars().count() < 2 {
+                live_box.set_visible(false);
+                while let Some(c) = fp_list.first_child() {
+                    fp_list.remove(&c);
+                }
+                while let Some(c) = deb_list.first_child() {
+                    deb_list.remove(&c);
+                }
+                return;
+            }
+            live_box.set_visible(true);
+            fp_status.set_text(&format!("Đang tìm \"{}\" trên Flathub...", query));
+            deb_status.set_text(&format!(
+                "Đang lọc ứng dụng chính \"{}\" trong kho Debian 13...",
+                query
+            ));
+
+            let gen_ref = Rc::clone(&search_gen);
+            let fp_st = fp_status.clone();
+            let fp_ls = fp_list.clone();
+            let db_st = deb_status.clone();
+            let db_ls = deb_list.clone();
+            let wk = Rc::clone(&worker_live);
+            let win_c = win_live.clone();
+            let done_c = Rc::clone(&done_live);
+            let fp_ban = fp_banner_live.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(320), move || {
+                if gen_ref.get() != next_gen {
+                    return;
+                }
+                let q_fp = query.clone();
+                let (fp_tx, fp_rx) =
+                    async_channel::bounded::<(Result<Vec<FlathubSearchHit>, String>, HashSet<String>)>(1);
+                thread::spawn(move || {
+                    let res = search_flathub_apps(&q_fp);
+                    let mut installed_ids = HashSet::new();
+                    if let Ok(ref hits) = res {
+                        for h in hits {
+                            if is_flatpak_installed(&h.app_id) {
+                                installed_ids.insert(h.app_id.clone());
+                            }
+                        }
+                    }
+                    let _ = fp_tx.send_blocking((res, installed_ids));
+                });
+                let gen_fp = Rc::clone(&gen_ref);
+                let fp_st_c = fp_st.clone();
+                let fp_ls_c = fp_ls.clone();
+                let wk_fp = Rc::clone(&wk);
+                let win_fp = win_c.clone();
+                let done_fp = Rc::clone(&done_c);
+                let fp_ban_c = fp_ban.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok((res, installed_ids)) = fp_rx.recv().await {
+                        if gen_fp.get() != next_gen {
+                            return;
+                        }
+                        while let Some(c) = fp_ls_c.first_child() {
+                            fp_ls_c.remove(&c);
+                        }
+                        match res {
+                            Ok(hits) => {
+                                let filtered: Vec<FlathubSearchHit> = hits
+                                    .into_iter()
+                                    .filter(|h| find_catalog_app_by_flathub_id(&h.app_id).is_none())
+                                    .take(12)
+                                    .collect();
+                                if filtered.is_empty() {
+                                    fp_st_c.set_text(
+                                        "Không có kết quả Flathub bổ sung ngoài danh mục gợi ý phía trên.",
+                                    );
+                                } else {
+                                    fp_st_c.set_text(&format!(
+                                        "Tìm thấy {} ứng dụng Flathub bổ sung:",
+                                        filtered.len()
+                                    ));
+                                    for hit in filtered {
+                                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                                        row.add_css_class("hw-card");
+                                        let info = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                                        info.set_hexpand(true);
+                                        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                                        top.append(&text_label(&hit.name, &["row-title"]));
+                                        top.append(&badge("Flathub", "badge-src"));
+                                        if hit.verified {
+                                            top.append(&badge("Đã xác minh", "badge-ok"));
+                                        }
+                                        let is_inst = installed_ids.contains(&hit.app_id);
+                                        if is_inst {
+                                            top.append(&badge("Đã cài", "badge-ok"));
+                                        }
+                                        info.append(&top);
+                                        info.append(&text_label(
+                                            &format!("{} — {}", hit.app_id, hit.summary),
+                                            &["dim-label", "secondary"],
+                                        ));
+                                        row.append(&info);
+                                        if is_inst {
+                                            let rm_btn = gtk4::Button::with_label("Gỡ");
+                                            rm_btn.add_css_class("pill-outline");
+                                            rm_btn.set_valign(gtk4::Align::Center);
+                                            let app_id = hit.app_id.clone();
+                                            let app_name = hit.name.clone();
+                                            let wk_rm = Rc::clone(&wk_fp);
+                                            let win_rm = win_fp.clone();
+                                            rm_btn.connect_clicked(move |_| {
+                                                confirm_and_remove_pkg(
+                                                    &win_rm,
+                                                    &app_id,
+                                                    &app_name,
+                                                    PkgSource::Flatpak,
+                                                    Rc::clone(&wk_rm),
+                                                );
+                                            });
+                                            row.append(&rm_btn);
+                                        } else {
+                                            let ins_btn = gtk4::Button::with_label("Cài Flatpak");
+                                            ins_btn.add_css_class("pill");
+                                            ins_btn.add_css_class("suggested-action");
+                                            ins_btn.set_valign(gtk4::Align::Center);
+                                            let app_id = hit.app_id.clone();
+                                            let app_name = hit.name.clone();
+                                            let wk_i = Rc::clone(&wk_fp);
+                                            let done_i = Rc::clone(&done_fp);
+                                            let _ = fp_ban_c.is_visible();
+                                            ins_btn.connect_clicked(move |_| {
+                                                *done_i.borrow_mut() = None;
+                                                let id_bg = app_id.clone();
+                                                let name_bg = app_name.clone();
+                                                wk_i(
+                                                    &format!("Đang cài {} từ Flathub", name_bg),
+                                                    Box::new(move |tx| {
+                                                        let _ = tx.send_blocking(WorkerEvent::Progress {
+                                                            fraction: 0.25,
+                                                            headline: format!(
+                                                                "Đang cài đặt {} (Flathub)...",
+                                                                name_bg
+                                                            ),
+                                                            log_line: format!(
+                                                                "flatpak install --user -y flathub {}",
+                                                                id_bg
+                                                            ),
+                                                        });
+                                                        let (ok, err) = match ensure_flatpak_and_flathub_ready()
+                                                            .and_then(|()| install_flatpak_app(&id_bg).map_err(|e| e.to_string()))
+                                                        {
+                                                            Ok(()) => (vec![name_bg], Vec::new()),
+                                                            Err(e) => (Vec::new(), vec![(name_bg, e)]),
+                                                        };
+                                                        let _ = tx.send_blocking(WorkerEvent::Finished {
+                                                            action: WorkerActionKind::Install,
+                                                            succeeded: ok,
+                                                            failed: err,
+                                                            installed_after: detect_installed_catalog_ids(),
+                                                            flatpak_status_after: detect_flatpak_status(),
+                                                        });
+                                                    }),
+                                                );
+                                            });
+                                            row.append(&ins_btn);
+                                        }
+                                        fp_ls_c.append(&row);
+                                    }
+                                }
+                            }
+                            Err(msg) => fp_st_c.set_text(&msg),
+                        }
+                    }
+                });
+
+                let q_deb = query.clone();
+                let (deb_tx, deb_rx) = async_channel::bounded::<Vec<AptSearchResult>>(1);
+                thread::spawn(move || {
+                    let installed = snapshot_installed_debs();
+                    let found = search_apt_repository_filtered(&q_deb, &installed, false);
+                    let _ = deb_tx.send_blocking(found);
+                });
+                let gen_deb = Rc::clone(&gen_ref);
+                let db_st_c = db_st.clone();
+                let db_ls_c = db_ls.clone();
+                let wk_deb = Rc::clone(&wk);
+                let done_deb = Rc::clone(&done_c);
+                glib::spawn_future_local(async move {
+                    if let Ok(found) = deb_rx.recv().await {
+                        if gen_deb.get() != next_gen {
+                            return;
+                        }
+                        while let Some(c) = db_ls_c.first_child() {
+                            db_ls_c.remove(&c);
+                        }
+                        let show: Vec<AptSearchResult> = found.into_iter().take(12).collect();
+                        if show.is_empty() {
+                            db_st_c.set_text(
+                                "Không có ứng dụng Debian chính khớp từ khóa (có thể bật gói kỹ thuật trong tab Quản lý gói).",
+                            );
+                        } else {
+                            db_st_c.set_text(&format!(
+                                "Tìm thấy {} ứng dụng Debian 13 chính (đã ẩn thư viện/dependency):",
+                                show.len()
+                            ));
+                            for item in show {
+                                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                                row.add_css_class("hw-card");
+                                let info = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                                info.set_hexpand(true);
+                                let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                                top.append(&text_label(&item.package, &["row-title"]));
+                                top.append(&badge("Debian APT", "badge-src"));
+                                if item.installed {
+                                    top.append(&badge("Đã cài", "badge-ok"));
+                                }
+                                info.append(&top);
+                                info.append(&text_label(&item.summary, &["dim-label", "secondary"]));
+                                row.append(&info);
+                                if !item.installed {
+                                    let ins_btn = gtk4::Button::with_label("Cài APT");
+                                    ins_btn.add_css_class("pill");
+                                    ins_btn.add_css_class("suggested-action");
+                                    ins_btn.set_valign(gtk4::Align::Center);
+                                    let pkg_name = item.package.clone();
+                                    let wk_d = Rc::clone(&wk_deb);
+                                    let done_d = Rc::clone(&done_deb);
+                                    ins_btn.connect_clicked(move |_| {
+                                        *done_d.borrow_mut() = None;
+                                        let target = pkg_name.clone();
+                                        wk_d(
+                                            &format!("Đang cài {}", target),
+                                            Box::new(move |tx| {
+                                                let _ = tx.send_blocking(WorkerEvent::Progress {
+                                                    fraction: 0.3,
+                                                    headline: format!(
+                                                        "Đang cài {} từ kho Debian 13...",
+                                                        target
+                                                    ),
+                                                    log_line: format!(
+                                                        "pkexec apt-get install -y {}",
+                                                        target
+                                                    ),
+                                                });
+                                                let (ok, err) = match invoke_self_pkexec(
+                                                    "--pkexec-install",
+                                                    std::slice::from_ref(&target),
+                                                ) {
+                                                    Ok(()) => (vec![target], Vec::new()),
+                                                    Err(e) => (Vec::new(), vec![(target, e.to_string())]),
+                                                };
+                                                let _ = tx.send_blocking(WorkerEvent::Finished {
+                                                    action: WorkerActionKind::Install,
+                                                    succeeded: ok,
+                                                    failed: err,
+                                                    installed_after: detect_installed_catalog_ids(),
+                                                    flatpak_status_after: detect_flatpak_status(),
+                                                });
+                                            }),
+                                        );
+                                    });
+                                    row.append(&ins_btn);
+                                }
+                                db_ls_c.append(&row);
+                            }
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -2386,7 +2702,7 @@ fn build_main_window(
         });
     }
 
-    // Chạy tìm kiếm kho Debian 13 (APT)
+    // Chạy tìm kiếm kho Debian 13 (APT) — mặc định ẩn thư viện/dependency trừ khi bật hộp kiểm
     let trigger_repo_search: Rc<dyn Fn()> = Rc::new({
         let search_e = pkg_search_entry.clone();
         let flt_repo = flt_repo_btn.clone();
@@ -2394,6 +2710,7 @@ fn build_main_window(
         let status_l = pkg_status_lbl.clone();
         let repo_c = Rc::clone(&repo_search_cache);
         let rb = Rc::clone(&rebuild_pkg_list);
+        let tech_chk = pkg_include_tech_chk.clone();
         move || {
             let raw = search_e.text().to_string();
             let Some(clean_q) = sanitize_apt_search_query(&raw) else {
@@ -2401,13 +2718,22 @@ fn build_main_window(
                     .set_text("Vui lòng nhập ít nhất 2 ký tự hợp lệ để tìm trong kho Debian 13.");
                 return;
             };
+            let include_tech = tech_chk.is_active();
             fm.set(PkgFilterMode::DebianRepoSearch);
             flt_repo.set_active(true);
-            status_l.set_text(&format!("Đang tìm \"{}\" trong kho Debian 13...", clean_q));
+            status_l.set_text(&format!(
+                "Đang tìm \"{}\" trong kho Debian 13{}...",
+                clean_q,
+                if include_tech {
+                    " (gồm cả gói kỹ thuật)"
+                } else {
+                    " (chỉ ứng dụng chính)"
+                }
+            ));
             let (tx, rx) = async_channel::bounded::<Vec<AptSearchResult>>(1);
             thread::spawn(move || {
                 let installed = snapshot_installed_debs();
-                let found = search_apt_repository(&clean_q, &installed);
+                let found = search_apt_repository_filtered(&clean_q, &installed, include_tech);
                 let _ = tx.send_blocking(found);
             });
             let rc = Rc::clone(&repo_c);
@@ -2420,6 +2746,15 @@ fn build_main_window(
             });
         }
     });
+    {
+        let ts = Rc::clone(&trigger_repo_search);
+        let fm = Rc::clone(&pkg_filter_mode);
+        pkg_include_tech_chk.connect_toggled(move |_| {
+            if fm.get() == PkgFilterMode::DebianRepoSearch {
+                ts();
+            }
+        });
+    }
     {
         let ts = Rc::clone(&trigger_repo_search);
         pkg_repo_search_btn.connect_clicked(move |_| ts());
@@ -3495,6 +3830,195 @@ fn show_confirm_uninstall_dialog(
         );
     });
     dlg.present();
+}
+
+fn ensure_flatpak_and_flathub_ready() -> Result<(), String> {
+    if detect_flatpak_status() == FlatpakStatus::Ready {
+        return Ok(());
+    }
+    if detect_flatpak_status() == FlatpakStatus::MissingBinary {
+        invoke_self_pkexec("--pkexec-install", &["flatpak".to_string()])
+            .map_err(|e| e.to_string())?;
+    }
+    add_user_flathub_remote()
+}
+
+fn build_quick_search_window(app: &adw::Application) {
+    indexer_client::spawn_background_index_refresh();
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Tìm nhanh CaramOS")
+        .default_width(560)
+        .default_height(480)
+        .build();
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    vbox.set_margin_start(16);
+    vbox.set_margin_end(16);
+    vbox.set_margin_top(14);
+    vbox.set_margin_bottom(14);
+
+    let header = adw::HeaderBar::new();
+    let title = text_label("Tìm nhanh tài liệu & ứng dụng", &["row-title"]);
+    header.set_title_widget(Some(&title));
+
+    let entry = gtk4::SearchEntry::new();
+    entry.set_hexpand(true);
+    entry.set_placeholder_text(Some(
+        "Gõ tên/nội dung tài liệu hoặc ứng dụng (vd: cong van, bao cao, vlc, zoom)...",
+    ));
+    vbox.append(&entry);
+
+    let status = text_label(
+        "Đang dùng chỉ mục siêu nhẹ CaramOS (~/.cache/caramos/index-v1.json). Nhấn Esc để đóng.",
+        &["dim-label", "secondary"],
+    );
+    vbox.append(&status);
+
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let results = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    scroll.set_child(Some(&results));
+    vbox.append(&scroll);
+
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    root.append(&header);
+    root.append(&vbox);
+    window.set_content(Some(&root));
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    let win_esc = window.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk4::gdk::Key::Escape {
+            win_esc.close();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    window.add_controller(key_ctrl);
+
+    let top_action: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    let rebuild_qs: Rc<dyn Fn(&str)> = Rc::new({
+        let res_box = results.clone();
+        let st_lbl = status.clone();
+        let top_ref = Rc::clone(&top_action);
+        let win_ref = window.clone();
+        move |raw_q: &str| {
+            while let Some(c) = res_box.first_child() {
+                res_box.remove(&c);
+            }
+            *top_ref.borrow_mut() = None;
+            let q = raw_q.trim();
+            if q.is_empty() {
+                st_lbl.set_text("Nhập từ khóa để tìm nhanh tài liệu cá nhân hoặc mở App Center.");
+                return;
+            }
+            let idx_path = indexer_client::default_user_index_path();
+            let doc_hits = indexer_client::search_user_index_in(&idx_path, q, 12);
+            let app_hits: Vec<&'static AppEntry> = CARAMOS_APP_CATALOG
+                .iter()
+                .filter(|a| {
+                    matches_vietnamese_query(a.name, q)
+                        || matches_vietnamese_query(a.summary, q)
+                        || matches_vietnamese_query(a.id, q)
+                })
+                .take(8)
+                .collect();
+            st_lbl.set_text(&format!(
+                "Tìm thấy {} tài liệu và {} ứng dụng gợi ý:",
+                doc_hits.len(),
+                app_hits.len()
+            ));
+            if let Some(first_doc) = doc_hits.first() {
+                *top_ref.borrow_mut() = Some(PathBuf::from(&first_doc.path));
+            }
+            if !doc_hits.is_empty() {
+                res_box.append(&text_label("Tài liệu & tệp cá nhân", &["section-title"]));
+                for doc in doc_hits {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                    row.add_css_class("hw-card");
+                    let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    info.set_hexpand(true);
+                    info.append(&text_label(&doc.name, &["row-title"]));
+                    let detail = if doc.snippet.is_empty() {
+                        doc.path.clone()
+                    } else {
+                        format!("{}\n{}", doc.path, doc.snippet)
+                    };
+                    info.append(&text_label(&detail, &["dim-label", "secondary"]));
+                    row.append(&info);
+                    let open_btn = gtk4::Button::with_label("Mở");
+                    open_btn.add_css_class("pill-outline");
+                    open_btn.set_valign(gtk4::Align::Center);
+                    let target = doc.path.clone();
+                    let w_close = win_ref.clone();
+                    open_btn.connect_clicked(move |_| {
+                        let _ = Command::new("xdg-open")
+                            .arg(&target)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                        w_close.close();
+                    });
+                    row.append(&open_btn);
+                    res_box.append(&row);
+                }
+            }
+            if !app_hits.is_empty() {
+                res_box.append(&text_label("Ứng dụng CaramOS", &["section-title"]));
+                for app_e in app_hits {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                    row.add_css_class("hw-card");
+                    let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    info.set_hexpand(true);
+                    info.append(&text_label(app_e.name, &["row-title"]));
+                    info.append(&text_label(app_e.summary, &["dim-label", "secondary"]));
+                    row.append(&info);
+                    let open_btn = gtk4::Button::with_label("Xem trong App Center");
+                    open_btn.add_css_class("pill-outline");
+                    open_btn.set_valign(gtk4::Align::Center);
+                    let w_close = win_ref.clone();
+                    open_btn.connect_clicked(move |_| {
+                        let _ = Command::new("/usr/local/bin/caramos-app-center")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                        w_close.close();
+                    });
+                    row.append(&open_btn);
+                    res_box.append(&row);
+                }
+            }
+        }
+    });
+
+    {
+        let rb = Rc::clone(&rebuild_qs);
+        entry.connect_search_changed(move |e| rb(&e.text()));
+    }
+    {
+        let top_ref = Rc::clone(&top_action);
+        let w_close = window.clone();
+        entry.connect_activate(move |_| {
+            if let Some(p) = top_ref.borrow().clone() {
+                let _ = Command::new("xdg-open")
+                    .arg(&p)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                w_close.close();
+            }
+        });
+    }
+
+    window.present();
+    entry.grab_focus();
 }
 
 #[cfg(test)]

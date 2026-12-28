@@ -271,3 +271,46 @@ fn capt_hiscoa_and_ieee1284_ppd_matrix_2000_cases() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn capt_high_volume_250k_protocol_and_hiscoa_matrix() -> Result<(), String> {
+    let mut rng = 0xCA97_2500_2026_1228u64;
+    let mut total = 0usize;
+    let mut st = CaptState::new(CaptConfig::default());
+
+    for i in 0..250_000usize {
+        let v = xorshift64(&mut rng);
+        match i & 3 {
+            0 => {
+                let cmd = (v & 0xFFFF) as u16;
+                let _ = command_name(cmd);
+                let _ = is_capt_lead_byte((cmd >> 8) as u8);
+            }
+            1 => {
+                let b0 = (v & 0xFF) as u8;
+                let b1 = ((v >> 8) & 0xFF) as u8;
+                let pkt = encode_packet(0xA0A0, &[b0, b1]);
+                if pkt.len() != 6 {
+                    return Err("encode_packet length sai".to_string());
+                }
+            }
+            2 => {
+                let hdr = v.to_le_bytes();
+                let params = HiscoaParams::from_bytes(&hdr).map_err(|e| format!("{e}"))?;
+                let _ = (params.o0, params.o2, params.o3, params.o4, params.o5);
+            }
+            _ => {
+                let b = st.status_byte_0();
+                if i.is_multiple_of(1024) {
+                    st.tick();
+                }
+                let _ = b;
+            }
+        }
+        total += 1;
+    }
+    if total != 250_000 {
+        return Err(format!("Cần đúng 250.000 ca CAPT, nhận {total}"));
+    }
+    Ok(())
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic refresh for CaramOS Lightweight Indexer
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

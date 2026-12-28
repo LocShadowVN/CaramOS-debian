@@ -38,7 +38,7 @@ use std::os::unix::fs::PermissionsExt;
 
 const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const LIVE_MEDIUM_DIR: &str = "/run/live/medium/live";
-const MAX_HTTP_WORKERS: usize = 32;
+const MAX_HTTP_WORKERS: usize = 64;
 
 #[derive(Debug, Error)]
 enum NetbootError {
@@ -102,6 +102,15 @@ enum Commands {
         /// Tự động tắt máy chủ sạch sẽ (dừng dnsmasq & dọn tệp tạm) khi stdin đóng (dùng cho GUI)
         #[arg(long)]
         stop_on_stdin_eof: bool,
+        /// Chỉ chạy máy chủ HTTP LAN (bỏ qua dnsmasq/TFTP/root — dùng cho kiểm thử loopback & chuyển tiếp)
+        #[arg(long)]
+        http_only: bool,
+        /// Địa chỉ lắng nghe HTTP (mặc định `0.0.0.0`; truyền `127.0.0.1` khi test loopback)
+        #[arg(long, default_value = "0.0.0.0")]
+        bind_addr: String,
+        /// Thư mục `live` có sẵn (`vmlinuz`, `initrd.img`, `filesystem.squashfs`) không cần gắn ISO
+        #[arg(long)]
+        live_dir: Option<PathBuf>,
     },
 }
 
@@ -517,9 +526,24 @@ fn stream_file_response(
     };
     let total_len = meta.len();
 
-    let (status_line, start, end) = match range_hdr.and_then(|h| parse_http_range(h, total_len)) {
-        Some((s, e)) => ("206 Partial Content", s, e),
-        None => ("200 OK", 0, total_len.saturating_sub(1)),
+    let (status_line, start, end) = if let Some(rh) = range_hdr {
+        match parse_http_range(rh, total_len) {
+            Some((s, e)) => ("206 Partial Content", s, e),
+            None => {
+                let hdr = format!(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\n\
+                     Content-Range: bytes */{total_len}\r\n\
+                     Content-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                return;
+            }
+        }
+    } else {
+        ("200 OK", 0, total_len.saturating_sub(1))
     };
     let send_len = if total_len == 0 {
         0
@@ -644,6 +668,8 @@ fn handle_http_client(mut stream: TcpStream, ctx: Arc<HttpContext>) {
                 b"Request Header Fields Too Large\n",
                 false,
             );
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
             return;
         }
     };
@@ -764,6 +790,9 @@ struct ServeOptions {
     auto_freeze: bool,
     dry_run: bool,
     stop_on_stdin_eof: bool,
+    http_only: bool,
+    bind_addr: String,
+    live_dir: Option<PathBuf>,
 }
 
 fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
@@ -776,19 +805,30 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         auto_freeze,
         dry_run,
         stop_on_stdin_eof,
+        http_only,
+        bind_addr,
+        live_dir: live_dir_arg,
     } = opts;
     let prefix = validate_lab_prefix(&lab_prefix)?;
-    let interfaces = detect_lan_interfaces();
+    let interfaces = if http_only {
+        Vec::new()
+    } else {
+        detect_lan_interfaces()
+    };
     let chosen_iface = if let Some(ref wanted) = iface_arg {
         interfaces
             .iter()
             .find(|i| i.name == *wanted)
             .cloned()
             .or_else(|| {
-                if dry_run {
+                if dry_run || http_only {
                     Some(LanInterface {
                         name: wanted.clone(),
-                        ipv4: "192.168.1.10".to_string(),
+                        ipv4: if http_only {
+                            bind_addr.clone()
+                        } else {
+                            "192.168.1.10".to_string()
+                        },
                         prefix_len: 24,
                         is_wireless: false,
                     })
@@ -802,6 +842,13 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
                     wanted
                 ))
             })?
+    } else if http_only {
+        LanInterface {
+            name: "lo".to_string(),
+            ipv4: bind_addr.clone(),
+            prefix_len: 8,
+            is_wireless: false,
+        }
     } else if let Some(first) = interfaces.first() {
         first.clone()
     } else if dry_run {
@@ -834,18 +881,10 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         let _ = fs::set_permissions(&tftp_root, fs::Permissions::from_mode(0o755));
     }
 
-    let boot_ipxe = render_boot_ipxe(&chosen_iface.ipv4, port, &prefix, auto_freeze);
-    let dnsmasq_conf =
-        render_dnsmasq_proxy_conf(&chosen_iface.name, &chosen_iface.ipv4, port, &tftp_root);
-    let lab_config_json = serde_json::json!({
-        "lab_prefix": prefix,
-        "auto_freeze": auto_freeze,
-        "server_ip": chosen_iface.ipv4,
-        "http_port": port,
-    })
-    .to_string();
-
     if dry_run {
+        let boot_ipxe = render_boot_ipxe(&chosen_iface.ipv4, port, &prefix, auto_freeze);
+        let dnsmasq_conf =
+            render_dnsmasq_proxy_conf(&chosen_iface.name, &chosen_iface.ipv4, port, &tftp_root);
         println!("=== [DRY-RUN] Cấu hình Proxy-DHCP dnsmasq ===");
         println!("{}", dnsmasq_conf);
         println!("=== [DRY-RUN] Kịch bản iPXE (/boot.ipxe) ===");
@@ -854,9 +893,16 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         return Ok(());
     }
 
-    let deps = locate_pxe_deps()?;
     let mut _iso_guard: Option<IsoMountGuard> = None;
-    let live_dir = if from_live {
+    let live_dir = if let Some(ref explicit_live) = live_dir_arg {
+        if !explicit_live.join("filesystem.squashfs").is_file() {
+            return Err(NetbootError::InvalidInput(format!(
+                "Không tìm thấy filesystem.squashfs trong '{}'.",
+                explicit_live.display()
+            )));
+        }
+        explicit_live.clone()
+    } else if from_live {
         let p = PathBuf::from(LIVE_MEDIUM_DIR);
         if !p.join("filesystem.squashfs").is_file() {
             return Err(NetbootError::InvalidInput(format!(
@@ -886,75 +932,98 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
         }
     } else {
         return Err(NetbootError::InvalidInput(
-            "Hãy truyền `--iso <đường-dẫn.iso>` hoặc `--from-live`.".to_string(),
+            "Hãy truyền `--iso <đường-dẫn.iso>`, `--from-live`, hoặc `--live-dir <thư-mục>`."
+                .to_string(),
         ));
     };
 
-    let bios_dst = tftp_root.join("undionly.kpxe");
-    let uefi_dst = tftp_root.join("ipxe.efi");
-    fs::copy(&deps.bios_kpxe, &bios_dst).map_err(|e| NetbootError::Io {
-        context: "Chép undionly.kpxe vào TFTP".to_string(),
+    let socket_addr: SocketAddr = format!("{}:{}", bind_addr, port).parse().map_err(|e| {
+        NetbootError::InvalidInput(format!("Địa chỉ/cổng HTTP không hợp lệ: {}", e))
+    })?;
+    let listener = TcpListener::bind(socket_addr).map_err(|e| NetbootError::Io {
+        context: format!("Mở cổng HTTP LAN {}", socket_addr),
         source: e,
     })?;
-    fs::copy(&deps.uefi_efi, &uefi_dst).map_err(|e| NetbootError::Io {
-        context: "Chép ipxe.efi vào TFTP".to_string(),
-        source: e,
-    })?;
-
-    let conf_path = work.path().join("dnsmasq-proxy.conf");
-    fs::write(&conf_path, dnsmasq_conf.as_bytes()).map_err(|e| NetbootError::Io {
-        context: "Ghi cấu hình dnsmasq".to_string(),
-        source: e,
-    })?;
-    #[cfg(unix)]
-    {
-        let _ = fs::set_permissions(&bios_dst, fs::Permissions::from_mode(0o644));
-        let _ = fs::set_permissions(&uefi_dst, fs::Permissions::from_mode(0o644));
-        let _ = fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o644));
-    }
-
-    let bind_addr: SocketAddr = format!("0.0.0.0:{}", port)
-        .parse()
-        .map_err(|e| NetbootError::InvalidInput(format!("Cổng HTTP không hợp lệ: {}", e)))?;
-    let listener = TcpListener::bind(bind_addr).map_err(|e| NetbootError::Io {
-        context: format!("Mở cổng HTTP LAN {}", bind_addr),
-        source: e,
-    })?;
+    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let _ = listener.set_nonblocking(true);
 
-    let conf_s = conf_path.to_string_lossy().to_string();
-    let child = Command::new(&deps.dnsmasq_bin)
-        .env("PATH", SYS_PATH)
-        .args([
-            "--no-daemon",
-            "--keep-in-foreground",
-            "--conf-file",
-            &conf_s,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| NetbootError::Io {
-            context: "Khởi chạy dnsmasq Proxy-DHCP + TFTP".to_string(),
+    let boot_ipxe = render_boot_ipxe(&chosen_iface.ipv4, bound_port, &prefix, auto_freeze);
+    let lab_config_json = serde_json::json!({
+        "lab_prefix": prefix,
+        "auto_freeze": auto_freeze,
+        "server_ip": chosen_iface.ipv4,
+        "http_port": bound_port,
+    })
+    .to_string();
+
+    let mut child_guard = ChildGuard(None);
+    if http_only {
+        println!("READY_HTTP=http://{}:{}", chosen_iface.ipv4, bound_port);
+        let _ = io::stdout().flush();
+    } else {
+        let deps = locate_pxe_deps()?;
+        let bios_dst = tftp_root.join("undionly.kpxe");
+        let uefi_dst = tftp_root.join("ipxe.efi");
+        fs::copy(&deps.bios_kpxe, &bios_dst).map_err(|e| NetbootError::Io {
+            context: "Chép undionly.kpxe vào TFTP".to_string(),
             source: e,
         })?;
-    let mut child_guard = ChildGuard(Some(child));
+        fs::copy(&deps.uefi_efi, &uefi_dst).map_err(|e| NetbootError::Io {
+            context: "Chép ipxe.efi vào TFTP".to_string(),
+            source: e,
+        })?;
 
-    println!("\n========================================================");
-    println!("  ✔ Máy chủ Cài đặt qua LAN (CaramOS PXE/iPXE) ĐANG CHẠY");
-    println!(
-        "  • Card mạng LAN : {} ({})",
-        chosen_iface.name, chosen_iface.ipv4
-    );
-    println!("  • Chế độ DHCP   : Proxy-DHCP (không xung đột router trường)");
-    println!(
-        "  • Địa chỉ HTTP  : http://{}:{}/boot.ipxe",
-        chosen_iface.ipv4, port
-    );
-    println!("  • Hỗ trợ máy    : Cả Legacy BIOS & UEFI x86_64");
-    println!("  • Hướng dẫn     : Trên máy học sinh, cắm dây LAN -> Bật nguồn bấm F12/F8/Esc -> Network Boot (PXE)");
-    println!("========================================================\n");
+        let dnsmasq_live = render_dnsmasq_proxy_conf(
+            &chosen_iface.name,
+            &chosen_iface.ipv4,
+            bound_port,
+            &tftp_root,
+        );
+        let conf_path = work.path().join("dnsmasq-proxy.conf");
+        fs::write(&conf_path, dnsmasq_live.as_bytes()).map_err(|e| NetbootError::Io {
+            context: "Ghi cấu hình dnsmasq".to_string(),
+            source: e,
+        })?;
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&bios_dst, fs::Permissions::from_mode(0o644));
+            let _ = fs::set_permissions(&uefi_dst, fs::Permissions::from_mode(0o644));
+            let _ = fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o644));
+        }
+        let conf_s = conf_path.to_string_lossy().to_string();
+        let child = Command::new(&deps.dnsmasq_bin)
+            .env("PATH", SYS_PATH)
+            .args([
+                "--no-daemon",
+                "--keep-in-foreground",
+                "--conf-file",
+                &conf_s,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| NetbootError::Io {
+                context: "Khởi chạy dnsmasq Proxy-DHCP + TFTP".to_string(),
+                source: e,
+            })?;
+        child_guard = ChildGuard(Some(child));
+
+        println!("\n========================================================");
+        println!("  ✔ Máy chủ Cài đặt qua LAN (CaramOS PXE/iPXE) ĐANG CHẠY");
+        println!(
+            "  • Card mạng LAN : {} ({})",
+            chosen_iface.name, chosen_iface.ipv4
+        );
+        println!("  • Chế độ DHCP   : Proxy-DHCP (không xung đột router trường)");
+        println!(
+            "  • Địa chỉ HTTP  : http://{}:{}/boot.ipxe",
+            chosen_iface.ipv4, bound_port
+        );
+        println!("  • Hỗ trợ máy    : Cả Legacy BIOS & UEFI x86_64");
+        println!("  • Hướng dẫn     : Trên máy học sinh, cắm dây LAN -> Bật nguồn bấm F12/F8/Esc -> Network Boot (PXE)");
+        println!("========================================================\n");
+    }
 
     let running = Arc::new(AtomicBool::new(true));
     if stop_on_stdin_eof {
@@ -1068,6 +1137,9 @@ fn main() -> ExitCode {
             auto_freeze,
             dry_run,
             stop_on_stdin_eof,
+            http_only,
+            bind_addr,
+            live_dir,
         } => run_serve(ServeOptions {
             iface_arg: iface,
             iso_arg: iso,
@@ -1077,6 +1149,9 @@ fn main() -> ExitCode {
             auto_freeze,
             dry_run,
             stop_on_stdin_eof,
+            http_only,
+            bind_addr,
+            live_dir,
         }),
     };
 

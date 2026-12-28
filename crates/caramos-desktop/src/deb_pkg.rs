@@ -839,31 +839,195 @@ pub fn sanitize_apt_search_query(raw: &str) -> Option<String> {
     }
 }
 
-pub fn search_apt_repository(
+/// Phân loại gói Debian có phải **ứng dụng chính** (ẩn thư viện `lib*`, `-dev`, `-common`, `-l10n`,
+/// `-doc`, binding ngôn ngữ, transitional/dummy package gây rối người dùng cuối).
+pub fn is_debian_main_app_package(pkg: &str, section: Option<&str>, summary: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if let Some(sec) = section.map(|s| s.trim().to_ascii_lowercase()) {
+        let leaf = sec.rsplit('/').next().unwrap_or(sec.as_str());
+        if matches!(
+            leaf,
+            "libs"
+                | "libdevel"
+                | "oldlibs"
+                | "devel"
+                | "debug"
+                | "doc"
+                | "localization"
+                | "fonts"
+                | "metapackages"
+                | "perl"
+                | "python"
+                | "ruby"
+                | "rust"
+                | "golang"
+                | "haskell"
+                | "ocaml"
+                | "javascript"
+                | "php"
+                | "java"
+                | "kernel"
+                | "introspection"
+                | "cli-mono"
+                | "gnu-r"
+                | "lisp"
+                | "zope"
+                | "debian-installer"
+                | "translations"
+        ) {
+            return false;
+        }
+    }
+    if let Some(rest) = low.strip_prefix("libreoffice") {
+        if rest.is_empty()
+            || matches!(
+                rest,
+                "-writer" | "-calc" | "-impress" | "-draw" | "-math" | "-base"
+            )
+        {
+            return true;
+        }
+        if rest.contains("-l10n-")
+            || rest.contains("-help-")
+            || rest.ends_with("-common")
+            || rest.ends_with("-core")
+            || rest.ends_with("-dev")
+            || rest.contains("-style-")
+            || rest.ends_with("-base-core")
+        {
+            return false;
+        }
+    }
+    let lib_whitelist = matches!(
+        low.as_str(),
+        "librecad" | "librewolf" | "libresprite" | "libation"
+    );
+    if !lib_whitelist {
+        for pfx in [
+            "lib",
+            "gir1.2-",
+            "python3-",
+            "python-",
+            "node-",
+            "perl-",
+            "ruby-",
+            "golang-",
+            "librust-",
+            "php-",
+            "php8.",
+            "r-cran-",
+            "r-bioc-",
+            "lua-",
+            "ocaml-",
+            "haskell-",
+            "ghc-",
+            "fonts-",
+            "xfonts-",
+            "texlive-",
+            "linux-image-",
+            "linux-headers-",
+            "linux-kbuild-",
+            "linux-modules-",
+            "firmware-",
+            "gstreamer1.0-",
+            "qml-module-",
+            "qml6-module-",
+            "qt5-",
+            "qt6-",
+            "myspell-",
+            "hunspell-",
+            "hyphen-",
+            "aspell-",
+            "mythes-",
+            "task-",
+            "xserver-xorg-",
+            "cuda-",
+            "nvidia-driver-libs",
+            "mesa-",
+        ] {
+            if low.starts_with(pfx) {
+                return false;
+            }
+        }
+    }
+    for sfx in [
+        "-dev",
+        "-dbg",
+        "-dbgsym",
+        "-doc",
+        "-docs",
+        "-data",
+        "-common",
+        "-l10n",
+        "-i18n",
+        "-headers",
+        "-source",
+        "-src",
+        "-examples",
+        "-tests",
+        "-testsuite",
+        "-symbols",
+        "-typelib",
+        "-udeb",
+        "-bin",
+        "-runtime",
+        "-core",
+        "-libs",
+        "-plugins",
+        "-plugin",
+        "-modules",
+        "-module",
+        "-base",
+        "-utils-common",
+        "-locales",
+        "-translations",
+        "-help",
+    ] {
+        if low.ends_with(sfx) {
+            return false;
+        }
+    }
+    if low.contains("-l10n-") || low.contains("-help-") {
+        return false;
+    }
+    let desc = summary.to_ascii_lowercase();
+    for noise in [
+        "transitional package",
+        "dummy package",
+        "shared library",
+        "development files",
+        "header files",
+        "debugging symbols",
+        "python 3 bindings",
+        "python 3 module",
+        "perl module",
+        "gobject introspection",
+        "documentation for ",
+        "common files for ",
+        "data files for ",
+    ] {
+        if desc.contains(noise) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn filter_apt_search_lines(
+    stdout: &str,
     query: &str,
     installed_debs: &HashSet<String>,
+    include_technical: bool,
 ) -> Vec<AptSearchResult> {
     let Some(clean_q) = sanitize_apt_search_query(query) else {
         return Vec::new();
     };
-    let mut cmd = Command::new("apt-cache");
-    cmd.env("PATH", SYS_PATH)
-        .env("LC_ALL", "C")
-        .arg("search")
-        .arg("--");
-    for tok in clean_q.split_whitespace() {
-        cmd.arg(tok);
-    }
-    let Ok(out) = cmd.output() else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-
     let low_q = clean_q.to_ascii_lowercase();
     let mut items: Vec<(u8, AptSearchResult)> = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         let Some((pkg_raw, desc_raw)) = line.split_once(" - ") else {
             continue;
         };
@@ -872,11 +1036,17 @@ pub fn search_apt_repository(
         if pkg.is_empty() {
             continue;
         }
-        // Ẩn bớt gói thư viện debug/dev trừ khi người dùng chủ động gõ `-dev` hoặc `lib`
-        if (pkg.ends_with("-dbgsym") || pkg.ends_with("-dbg")) && !low_q.contains("dbg") {
+        let is_exact = pkg.eq_ignore_ascii_case(&low_q);
+        if !include_technical && !is_exact && !is_debian_main_app_package(pkg, None, desc) {
             continue;
         }
-        let rank = if pkg == low_q {
+        if include_technical
+            && (pkg.ends_with("-dbgsym") || pkg.ends_with("-dbg"))
+            && !low_q.contains("dbg")
+        {
+            continue;
+        }
+        let rank = if is_exact {
             0
         } else if pkg.starts_with(&low_q) {
             1
@@ -899,6 +1069,39 @@ pub fn search_apt_repository(
     }
     items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.package.cmp(&b.1.package)));
     items.into_iter().take(60).map(|(_, r)| r).collect()
+}
+
+pub fn search_apt_repository_filtered(
+    query: &str,
+    installed_debs: &HashSet<String>,
+    include_technical: bool,
+) -> Vec<AptSearchResult> {
+    let Some(clean_q) = sanitize_apt_search_query(query) else {
+        return Vec::new();
+    };
+    let mut cmd = Command::new("apt-cache");
+    cmd.env("PATH", SYS_PATH)
+        .env("LC_ALL", "C")
+        .arg("search")
+        .arg("--");
+    for tok in clean_q.split_whitespace() {
+        cmd.arg(tok);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    filter_apt_search_lines(&stdout, &clean_q, installed_debs, include_technical)
+}
+
+pub fn search_apt_repository(
+    query: &str,
+    installed_debs: &HashSet<String>,
+) -> Vec<AptSearchResult> {
+    search_apt_repository_filtered(query, installed_debs, false)
 }
 
 pub fn parse_autoremove_simulation(stdout: &str) -> AutoremovePreview {

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Tìm nhanh CaramOS
+Comment=Tìm nhanh tài liệu cá nhân, ứng dụng Debian & Flathub (Alt+Space)
+Exec=/usr/local/bin/caramos-app-center --quick-search
+Icon=system-search-symbolic
+Terminal=false
+Categories=Utility;System;
+StartupNotify=true

@@ -16,13 +16,14 @@
 
 pub mod de_settings;
 pub mod deb_pkg;
+pub mod indexer_client;
 pub mod looks;
 pub mod task_monitor;
 pub mod vn_office;
 pub mod win_migrate;
 
 use libadwaita as adw;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
@@ -2190,6 +2191,178 @@ pub fn parse_install_link(raw: &str) -> Result<String, CaramDesktopError> {
             raw: trimmed.to_string(),
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlathubSearchHit {
+    pub app_id: String,
+    pub name: String,
+    pub summary: String,
+    pub icon: Option<String>,
+    pub verified: bool,
+}
+
+fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub fn is_valid_flathub_app_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if !(5..=128).contains(&trimmed.len()) {
+        return false;
+    }
+    let segs: Vec<&str> = trimmed.split('.').collect();
+    if !(2..=6).contains(&segs.len()) {
+        return false;
+    }
+    segs.iter().all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && !seg.starts_with('-')
+            && !seg.ends_with('-')
+    })
+}
+
+pub fn parse_flathub_search_json(raw: &str) -> Vec<FlathubSearchHit> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(hits) = val.get("hits").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for hit in hits {
+        let Some(app_id_raw) = hit.get("app_id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let app_id = app_id_raw.trim();
+        if !is_valid_flathub_app_id(app_id) || !seen.insert(app_id.to_string()) {
+            continue;
+        }
+        let name = hit
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize_single_line(s, 80))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| app_id.to_string());
+        let summary = hit
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize_single_line(s, 180))
+            .unwrap_or_default();
+        let icon = hit
+            .get("icon")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize_single_line(s, 256))
+            .filter(|s| s.starts_with("https://"));
+        let verified = hit
+            .get("verification_verified")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        out.push(FlathubSearchHit {
+            app_id: app_id.to_string(),
+            name,
+            summary,
+            icon,
+            verified,
+        });
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn parse_flatpak_cli_search(stdout: &str) -> Vec<FlathubSearchHit> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in stdout.lines() {
+        let mut cols = line.split('\t');
+        let Some(app_id_raw) = cols.next() else {
+            continue;
+        };
+        let app_id = app_id_raw.trim();
+        if !is_valid_flathub_app_id(app_id) || !seen.insert(app_id.to_string()) {
+            continue;
+        }
+        let name = cols
+            .next()
+            .map(|s| sanitize_single_line(s, 80))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| app_id.to_string());
+        let summary = cols
+            .next()
+            .map(|s| sanitize_single_line(s, 180))
+            .unwrap_or_default();
+        out.push(FlathubSearchHit {
+            app_id: app_id.to_string(),
+            name,
+            summary,
+            icon: None,
+            verified: false,
+        });
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn search_flathub_apps(query: &str) -> Result<Vec<FlathubSearchHit>, String> {
+    let clean_q = sanitize_single_line(query, 80);
+    if clean_q.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+    let body = serde_json::json!({
+        "query": clean_q,
+        "hits_per_page": 24,
+    });
+    if let Ok(resp) = agent
+        .post("https://flathub.org/api/v2/search")
+        .set(
+            "User-Agent",
+            &format!("caramos-app-center/{}", read_caramos_version()),
+        )
+        .set("Accept", "application/json")
+        .send_json(body)
+    {
+        if let Ok(text) = resp.into_string() {
+            return Ok(parse_flathub_search_json(&text));
+        }
+    }
+    // Dự phòng bằng `flatpak search` cục bộ nếu mạng chặn API v2
+    let out = Command::new("flatpak")
+        .env("LC_ALL", "C")
+        .args([
+            "search",
+            "--columns=application,name,description",
+            "--",
+            &clean_q,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Không truy vấn được Flathub / flatpak search: {}", e))?;
+    if !out.status.success() {
+        return Err(
+            "Không tìm kiếm được trên Flathub (mất kết nối hoặc chưa bật kho).".to_string(),
+        );
+    }
+    Ok(parse_flatpak_cli_search(&String::from_utf8_lossy(
+        &out.stdout,
+    )))
 }
 
 pub fn fetch_flathub_app_meta(app_id: &str) -> Result<FlathubAppMeta, CaramDesktopError> {

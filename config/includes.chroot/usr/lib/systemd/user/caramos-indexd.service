@@ -1,0 +1,12 @@
+[Unit]
+Description=CaramOS Lightweight Document & App Center Indexer
+ConditionKernelCommandLine=!boot=live
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=48M
+CPUQuota=15%
+ExecStart=/usr/local/bin/caramos-ui indexd --once

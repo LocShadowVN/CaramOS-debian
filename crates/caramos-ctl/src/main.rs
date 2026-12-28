@@ -2479,6 +2479,8 @@ impl IsoBuildPipeline {
                     "usr/lib/systemd/user/caramos-driver-check-hotplug.service",
                     "usr/lib/systemd/user/caramos-help-refresh.service",
                     "usr/lib/systemd/user/caramos-help-refresh.timer",
+                    "usr/lib/systemd/user/caramos-indexd.service",
+                    "usr/lib/systemd/user/caramos-indexd.timer",
                     "usr/lib/systemd/user/caramos-sound-level.service",
                     "usr/lib/udev/rules.d/71-caramos-capt-printers.rules",
                     "usr/lib/udev/rules.d/72-caramos-canon-capt.rules",
@@ -3024,6 +3026,11 @@ volumes-visible=false
                     "systemd/user/timers.target.wants",
                     "/usr/lib/systemd/user/caramos-help-refresh.timer",
                     "caramos-help-refresh.timer",
+                ),
+                (
+                    "systemd/user/timers.target.wants",
+                    "/usr/lib/systemd/user/caramos-indexd.timer",
+                    "caramos-indexd.timer",
                 ),
             ] {
                 let wants_dir = etc.join(wants_rel);

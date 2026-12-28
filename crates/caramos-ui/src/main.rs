@@ -12,6 +12,7 @@
 
 mod control;
 mod graphics_env;
+mod indexer;
 mod memory;
 mod system_guards;
 mod theme_apply;
@@ -158,6 +159,31 @@ enum Commands {
         /// Độ trễ (giây) trước khi chạy trên máy đã cài đặt
         #[arg(long, default_value_t = 0)]
         delay: u64,
+    },
+    /// Quét chỉ mục tài liệu cá nhân & kho ứng dụng Debian nền siêu nhẹ (`caramos-indexd.service`)
+    Indexd {
+        #[arg(long)]
+        once: bool,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = 600)]
+        interval_secs: u64,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        index_path: Option<PathBuf>,
+        #[arg(long)]
+        skip_apt: bool,
+    },
+    /// Tìm nhanh trên chỉ mục cục bộ (`~/.cache/caramos/index-v1.json`)
+    IndexSearch {
+        query: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        index_path: Option<PathBuf>,
     },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
@@ -1543,6 +1569,27 @@ fn main() -> ExitCode {
         Commands::SyncOtaSys => system_guards::run_sync_ota_sys(),
         Commands::VerifyOtaBundle { bundle } => system_guards::run_verify_ota_bundle(&bundle),
         Commands::AutostartDispatch { target, delay } => run_autostart_dispatch(&target, delay),
+        Commands::Indexd {
+            once,
+            watch,
+            interval_secs,
+            root,
+            index_path,
+            skip_apt,
+        } => indexer::run_indexd(
+            once,
+            watch,
+            interval_secs,
+            root.as_deref(),
+            index_path.as_deref(),
+            skip_apt,
+        ),
+        Commands::IndexSearch {
+            query,
+            json,
+            limit,
+            index_path,
+        } => indexer::run_index_search(&query, json, limit, index_path.as_deref()),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

@@ -37,7 +37,7 @@ sources=[('xkb', 'us')]
 screensaver=['<Super>l']
 home=['<Super>e']
 logout=['<Control><Alt>Delete']
-custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-terminal/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-task-manager/']
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-terminal/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-task-manager/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-search/']
 
 [org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-terminal]
 name='CaramOS Terminal'
@@ -48,6 +48,11 @@ binding='<Control><Alt>t'
 name='Trình quản lý tác vụ CaramOS'
 command='/usr/local/bin/caramos-task-manager'
 binding='<Control><Shift>Escape'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-search]
+name='Tìm nhanh CaramOS'
+command='/usr/local/bin/caramos-app-center --quick-search'
+binding='<Alt>space'
 
 [org/gnome/shell/keybindings]
 show-screenshot-ui=['Print', '<Shift><Super>s']
