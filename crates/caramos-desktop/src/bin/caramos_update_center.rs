@@ -396,9 +396,10 @@ fn is_metered_connection() -> bool {
         .unwrap_or(false)
 }
 
-fn read_free_root_mib() -> Option<u64> {
+fn read_free_path_mib(path: &str) -> Option<u64> {
     let out = Command::new("df")
-        .args(["-BM", "--output=avail", "/"])
+        .env("LC_ALL", "C")
+        .args(["-BM", "--output=avail", path])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -409,6 +410,52 @@ fn read_free_root_mib() -> Option<u64> {
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().nth(1)?.trim().trim_end_matches('M');
     line.parse::<u64>().ok()
+}
+
+fn read_free_root_mib() -> Option<u64> {
+    read_free_path_mib("/")
+}
+
+pub(crate) fn compute_missing_disk_mib(free_mib: u64, required_mib: u64) -> Option<u64> {
+    if free_mib < required_mib {
+        Some(required_mib.saturating_sub(free_mib))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_apt_lock_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("could not get lock")
+        || lower.contains("unable to acquire the dpkg frontend lock")
+        || lower.contains("is held by process")
+        || lower.contains("unable to lock directory")
+}
+
+pub(crate) fn parse_apt_required_download_mib(sim_stdout: &str) -> u64 {
+    let mut extra_mib = 0u64;
+    for line in sim_stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("after this operation,") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(num_str), Some(unit)) = (parts.next(), parts.next()) {
+                let normalized = num_str.replace(',', ".");
+                if let Ok(val) = normalized.parse::<f64>() {
+                    if val.is_finite() && val > 0.0 {
+                        if unit.starts_with("gb") || unit.starts_with("gib") {
+                            extra_mib = extra_mib.saturating_add((val * 1024.0).ceil() as u64);
+                        } else if unit.starts_with("mb") || unit.starts_with("mib") {
+                            extra_mib = extra_mib.saturating_add(val.ceil() as u64);
+                        } else if unit.starts_with("kb") || unit.starts_with("kib") {
+                            extra_mib = extra_mib.saturating_add((val / 1024.0).ceil() as u64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Luôn chừa 512 MiB dự phòng cho initrd / nhân mới
+    extra_mib.saturating_add(512)
 }
 
 /// Trả về `Err(())` khi không kết nối được GitHub, `Ok(None)` khi đã là bản mới nhất.
@@ -649,6 +696,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "etc/caramos-bootloader",
     "etc/caramos-report-url",
     "etc/caramos-freeze.conf",
+    "etc/plymouth/",
     "etc/skel/.face",
     "etc/initramfs-tools/hooks/caramos-freeze",
     "etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
@@ -996,8 +1044,123 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
     atomic_write_root_line(Path::new(VERSION_FILE), new_version)
 }
 
+fn ensure_disk_space_for_apt(safe_path: &str) -> Result<(), CaramDesktopError> {
+    let sim_required_mib = Command::new("apt-get")
+        .env("PATH", safe_path)
+        .env("LC_ALL", "C")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["-s", "full-upgrade"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_apt_required_download_mib(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(512)
+        .max(1024);
+
+    let check_shortfall = || {
+        let root_short =
+            read_free_path_mib("/").and_then(|f| compute_missing_disk_mib(f, sim_required_mib));
+        let boot_short = if Path::new("/boot").is_dir() {
+            read_free_path_mib("/boot").and_then(|f| compute_missing_disk_mib(f, 256))
+        } else {
+            None
+        };
+        (root_short, boot_short)
+    };
+
+    let (mut root_short, mut boot_short) = check_shortfall();
+    if root_short.is_some() || boot_short.is_some() {
+        let _ = Command::new("apt-get")
+            .env("PATH", safe_path)
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .args(["clean"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        (root_short, boot_short) = check_shortfall();
+    }
+    if let Some(miss) = root_short {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "Kiểm tra dung lượng ổ đĩa".to_string(),
+            detail: format!(
+                "Ổ đĩa gốc (/) không đủ chỗ trống. Cần giải phóng thêm {} MB rồi thử lại.",
+                miss
+            ),
+        });
+    }
+    if let Some(miss) = boot_short {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "Kiểm tra dung lượng /boot".to_string(),
+            detail: format!(
+                "Phân vùng /boot không đủ chỗ cho nhân Linux mới. Cần giải phóng thêm {} MB rồi thử lại.",
+                miss
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn apt_repair() -> Result<(), CaramDesktopError> {
+    const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    let _ = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["clean"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let cfg = Command::new("dpkg")
+        .env("PATH", SAFE_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["--configure", "-a"])
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "dpkg".to_string(),
+            source: e,
+        })?;
+    if !cfg.status.success() {
+        let err = String::from_utf8_lossy(&cfg.stderr).trim().to_string();
+        return Err(CaramDesktopError::CommandFailed {
+            action: "dpkg --configure -a".to_string(),
+            detail: if is_apt_lock_error(&err) {
+                "Một trình cập nhật hoặc cài gói khác đang chạy. Vui lòng chờ hoàn tất rồi thử lại."
+                    .to_string()
+            } else {
+                err
+            },
+        });
+    }
+
+    let fix = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["-o", "DPkg::Lock::Timeout=60", "-f", "install", "-y"])
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "apt-get".to_string(),
+            source: e,
+        })?;
+    if !fix.status.success() {
+        let err = String::from_utf8_lossy(&fix.stderr).trim().to_string();
+        return Err(CaramDesktopError::CommandFailed {
+            action: "apt-get -f install".to_string(),
+            detail: if is_apt_lock_error(&err) {
+                "Một trình cập nhật hoặc cài gói khác đang chạy. Vui lòng chờ hoàn tất rồi thử lại."
+                    .to_string()
+            } else {
+                err
+            },
+        });
+    }
+    Ok(())
+}
+
 fn apt_upgrade() -> Result<(), CaramDesktopError> {
     const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    ensure_disk_space_for_apt(SAFE_PATH)?;
     let upd = Command::new("apt-get")
         .env("PATH", SAFE_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
@@ -1008,10 +1171,14 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
             source: e,
         })?;
     if !upd.status.success() {
-        eprintln!(
-            "[WARN] apt-get update: {}",
-            String::from_utf8_lossy(&upd.stderr).trim()
-        );
+        let err = String::from_utf8_lossy(&upd.stderr).trim().to_string();
+        if is_apt_lock_error(&err) {
+            return Err(CaramDesktopError::CommandFailed {
+                action: "apt-get update".to_string(),
+                detail: "Một trình cập nhật hoặc cài gói khác đang giữ khóa APT/dpkg. Vui lòng chờ xong rồi thử lại.".to_string(),
+            });
+        }
+        eprintln!("[WARN] apt-get update: {}", err);
     }
     let upg = Command::new("apt-get")
         .env("PATH", SAFE_PATH)
@@ -1032,9 +1199,15 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
             source: e,
         })?;
     if !upg.status.success() {
+        let err = String::from_utf8_lossy(&upg.stderr).trim().to_string();
+        let detail = if is_apt_lock_error(&err) {
+            "Một trình cập nhật hoặc cài gói khác đang giữ khóa APT/dpkg. Vui lòng chờ xong rồi thử lại.".to_string()
+        } else {
+            err
+        };
         return Err(CaramDesktopError::CommandFailed {
             action: "apt-get full-upgrade".to_string(),
-            detail: String::from_utf8_lossy(&upg.stderr).trim().to_string(),
+            detail,
         });
     }
     let _ = Command::new("apt-get")
@@ -1460,6 +1633,8 @@ fn main() -> ExitCode {
     let rest: Vec<String> = args.iter().skip(2).cloned().collect();
     match args.get(1).map(String::as_str) {
         Some("--pkexec-full-update") => return exit_from(run_privileged_full_update(&rest)),
+        Some("--pkexec-repair") => return exit_from(apt_repair()),
+        Some("--repair") => return exit_from(invoke_self_pkexec("--pkexec-repair", &[])),
         Some("--pkexec-set-channel") => {
             return exit_from(run_privileged_set_channel(
                 rest.first().map(String::as_str).unwrap_or(""),
@@ -1467,7 +1642,7 @@ fn main() -> ExitCode {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "caramos-update-center [--check | --auto-check]\n\
+                "caramos-update-center [--check | --auto-check | --repair]\n\
                  \n\
                  Trung tâm cập nhật hệ thống CaramOS (OTA theo phiên bản, Debian 13 & Flathub)."
             );
@@ -1644,10 +1819,14 @@ fn build_window(app: &adw::Application) {
     header.pack_start(&build_caramos_logo_image(22));
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh_btn.set_tooltip_text(Some("Kiểm tra lại"));
+    let repair_btn = gtk4::Button::with_label("Sửa gói lỗi");
+    repair_btn.add_css_class("flat");
+    repair_btn.set_tooltip_text(Some("Dọn cache & khôi phục gói bị gián đoạn sau mất điện"));
     let channel_btn = gtk4::Button::with_label("");
     channel_btn.add_css_class("flat");
     channel_btn.set_tooltip_text(Some("Đổi kênh cập nhật"));
     header.pack_end(&refresh_btn);
+    header.pack_end(&repair_btn);
     header.pack_end(&channel_btn);
     root.append(&header);
 
@@ -1960,6 +2139,74 @@ fn build_window(app: &adw::Application) {
                 "update-center.log",
                 &last_log.borrow(),
             );
+        });
+    }
+
+    // Sửa gói lỗi sau mất điện / gián đoạn dpkg
+    {
+        let window = window.clone();
+        let toast = toast_overlay.clone();
+        let slot = Rc::clone(&rescan_slot);
+        let busy = Rc::clone(&busy);
+        let rep_self = repair_btn.clone();
+        let upd_guard = update_btn.clone();
+        repair_btn.connect_clicked(move |_| {
+            if busy.get() {
+                return;
+            }
+            let dlg = adw::MessageDialog::new(
+                Some(&window),
+                Some("Sửa gói bị lỗi hoặc gián đoạn?"),
+                Some("CaramOS sẽ dọn cache APT, chạy dpkg --configure -a và apt-get -f install để khôi phục các gói bị ngắt do mất điện."),
+            );
+            dlg.add_response("cancel", "Hủy");
+            dlg.add_response("repair", "Bắt đầu sửa");
+            dlg.set_response_appearance("repair", adw::ResponseAppearance::Suggested);
+            dlg.set_close_response("cancel");
+            let toast = toast.clone();
+            let slot = Rc::clone(&slot);
+            let busy_c = Rc::clone(&busy);
+            let rep_c = rep_self.clone();
+            let upd_c = upd_guard.clone();
+            dlg.connect_response(None, move |_, resp| {
+                if resp != "repair" || busy_c.get() {
+                    return;
+                }
+                busy_c.set(true);
+                rep_c.set_sensitive(false);
+                upd_c.set_sensitive(false);
+                let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
+                thread::spawn(move || {
+                    let _ = tx.send_blocking(invoke_self_pkexec("--pkexec-repair", &[]));
+                });
+                let toast = toast.clone();
+                let slot = Rc::clone(&slot);
+                let busy_d = Rc::clone(&busy_c);
+                let rep_d = rep_c.clone();
+                let upd_d = upd_c.clone();
+                glib::spawn_future_local(async move {
+                    let res = rx.recv().await;
+                    busy_d.set(false);
+                    rep_d.set_sensitive(true);
+                    match res {
+                        Ok(Ok(())) => {
+                            toast.add_toast(adw::Toast::new("Đã sửa xong gói lỗi. Đang quét lại..."));
+                            let f = slot.borrow().as_ref().map(Rc::clone);
+                            if let Some(f) = f {
+                                f();
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            upd_d.set_sensitive(true);
+                            toast.add_toast(adw::Toast::new(&e.to_string()));
+                        }
+                        Err(_) => {
+                            upd_d.set_sensitive(true);
+                        }
+                    }
+                });
+            });
+            dlg.present();
         });
     }
 
@@ -2336,5 +2583,42 @@ mod tests {
             false,
             Some(1024)
         ));
+    }
+
+    #[test]
+    fn disk_shortfall_apt_lock_and_download_estimator_edge_cases() {
+        assert_eq!(compute_missing_disk_mib(1024, 1024), None);
+        assert_eq!(compute_missing_disk_mib(2000, 1024), None);
+        assert_eq!(compute_missing_disk_mib(0, 1024), Some(1024));
+        assert_eq!(compute_missing_disk_mib(700, 1024), Some(324));
+        assert!(OTA_ALLOWED_PREFIXES.contains(&"etc/plymouth/"));
+
+        for msg in [
+            "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 42",
+            "Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?",
+            "E: Unable to lock directory /var/lib/apt/lists/",
+        ] {
+            assert!(is_apt_lock_error(msg));
+        }
+        assert!(!is_apt_lock_error(
+            "E: Failed to fetch http://deb.debian.org"
+        ));
+
+        assert_eq!(
+            parse_apt_required_download_mib(
+                "Need to get 120 MB of archives.\nAfter this operation, 250 MB of additional disk space will be used."
+            ),
+            762
+        );
+        assert_eq!(
+            parse_apt_required_download_mib(
+                "After this operation, 1.5 GB of additional disk space will be used."
+            ),
+            2048
+        );
+        assert_eq!(
+            parse_apt_required_download_mib("0 upgraded, 0 newly installed"),
+            512
+        );
     }
 }

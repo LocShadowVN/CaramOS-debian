@@ -22,6 +22,11 @@ qml6-module-qtquick-controls
 qml6-module-qtquick-layouts
 x11-xserver-utils
 xwayland
+gnome-session-xsession
+xserver-xorg-core
+xserver-xorg-input-libinput
+xserver-xorg-video-fbdev
+xserver-xorg-video-vesa
 
 # --- Môi trường GNOME Wayland tối giản (bỏ gnome-core để loại gnome-software/packagekit/evolution/orca ăn RAM) ---
 gnome-session

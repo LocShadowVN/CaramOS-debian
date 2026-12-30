@@ -10,7 +10,7 @@ _user_gfx_conf="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/61-caramos-graph
 if [ -f "$_user_gfx_conf" ]; then
     while IFS='=' read -r _k _v; do
         case "$_k" in
-            GSK_RENDERER|GDK_DISABLE|QT_QUICK_BACKEND|LIBGL_DRI3_DISABLE)
+            GSK_RENDERER|GDK_DISABLE|QT_QUICK_BACKEND|LIBGL_DRI3_DISABLE|CLUTTER_PAINT|MUTTER_DEBUG_FORCE_KMS_MODE|MUTTER_DEBUG_KMS_THREAD_TYPE)
                 [ -n "$_v" ] && export "$_k=$_v"
                 ;;
         esac
@@ -23,7 +23,7 @@ unset _user_gfx_conf
 if [ -x /usr/local/bin/caramos-ui ]; then
     for _kv in $(/usr/local/bin/caramos-ui graphics-env 2>/dev/null); do
         case "$_kv" in
-            GSK_RENDERER=*|GDK_DISABLE=*|QT_QUICK_BACKEND=*|LIBGL_DRI3_DISABLE=*)
+            GSK_RENDERER=*|GDK_DISABLE=*|QT_QUICK_BACKEND=*|LIBGL_DRI3_DISABLE=*|CLUTTER_PAINT=*|MUTTER_DEBUG_FORCE_KMS_MODE=*|MUTTER_DEBUG_KMS_THREAD_TYPE=*)
                 _ek="${_kv%%=*}"
                 eval "_cur=\${$_ek:-}"
                 if [ -z "$_cur" ]; then
@@ -40,10 +40,15 @@ if [ "${QT_QUICK_BACKEND:-}" = "software" ]; then
     export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-none}"
 fi
 
+if grep -qwE 'nomodeset|caramos\.safemode=1' /proc/cmdline 2>/dev/null || [ "${LIBGL_DRI3_DISABLE:-}" = "1" ]; then
+    export CARAMOS_DISABLE_XFWM_COMPOSITING=1
+fi
+
 # Đẩy XDG_CONFIG_DIRS & biến đồ họa sang D-Bus activation env (xfconfd, portals, apps)
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment --systemd \
         XDG_CONFIG_DIRS GSK_RENDERER GDK_DISABLE QT_QUICK_BACKEND LIBGL_DRI3_DISABLE QT_XCB_GL_INTEGRATION \
+        CLUTTER_PAINT MUTTER_DEBUG_FORCE_KMS_MODE MUTTER_DEBUG_KMS_THREAD_TYPE CARAMOS_DISABLE_XFWM_COMPOSITING \
         2>/dev/null || true
 fi
 

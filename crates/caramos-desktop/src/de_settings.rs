@@ -1362,10 +1362,14 @@ fn measure_subtree_iterative(
             if ft.is_symlink() {
                 continue;
             }
+            // Trên overlayfs (Live USB / Docker / chế độ Đóng băng), tệp thường có thể giữ st_dev của
+            // tầng lower/upper khác với st_dev của thư mục merged -> chỉ kiểm tra ranh giới mount với thư mục.
             #[cfg(unix)]
-            if let Some(dev) = expected_dev {
-                if meta.dev() != dev {
-                    continue;
+            if ft.is_dir() {
+                if let Some(dev) = expected_dev {
+                    if meta.dev() != dev {
+                        continue;
+                    }
                 }
             }
             items += 1;
@@ -1407,10 +1411,13 @@ pub fn scan_directory_top_entries(root: &Path, max_results: usize) -> DirUsageSc
             if ft.is_symlink() {
                 continue;
             }
+            // Trên overlayfs (Live USB / Docker / chế độ Đóng băng), tệp thường có thể khác st_dev với thư mục merged.
             #[cfg(unix)]
-            if let Some(dev) = expected_dev {
-                if meta.dev() != dev {
-                    continue;
+            if ft.is_dir() {
+                if let Some(dev) = expected_dev {
+                    if meta.dev() != dev {
+                        continue;
+                    }
                 }
             }
             let name = entry.file_name().to_string_lossy().to_string();

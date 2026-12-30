@@ -352,6 +352,10 @@ jobs:
             mkdir -p "work/ota-stage/usr/share/caramos/ota-sys/etc/xdg"
             cp -L "config/includes.chroot/etc/xdg/mimeapps.list" "work/ota-stage/usr/share/caramos/ota-sys/etc/xdg/mimeapps.list"
           fi
+          if [ "${EDITION}" != "server" ] && [ -e "config/includes.chroot/etc/plymouth/plymouthd.conf" ]; then
+            mkdir -p "work/ota-stage/usr/share/caramos/ota-sys/etc/plymouth"
+            cp -L "config/includes.chroot/etc/plymouth/plymouthd.conf" "work/ota-stage/usr/share/caramos/ota-sys/etc/plymouth/plymouthd.conf"
+          fi
           if [ -e work/ota-stage/etc/skel/.face ]; then
             mkdir -p work/ota-stage/usr/share/caramos/ota-sys/etc/skel
             mv work/ota-stage/etc/skel/.face work/ota-stage/usr/share/caramos/ota-sys/etc/skel/.face
@@ -365,11 +369,15 @@ jobs:
 
           if [ "${EDITION}" != "server" ]; then
             for usub in \
+              usr/lib/systemd/system/caramos-lotus-users.service \
+              usr/share/applications/caramos-search.desktop \
               usr/lib/systemd/user/caramos-sound-level.service \
               usr/lib/systemd/user/caramos-daily-wallpaper.service \
               usr/lib/systemd/user/caramos-daily-wallpaper.timer \
               usr/lib/systemd/user/caramos-help-refresh.service \
-              usr/lib/systemd/user/caramos-help-refresh.timer; do
+              usr/lib/systemd/user/caramos-help-refresh.timer \
+              usr/lib/systemd/user/caramos-indexd.service \
+              usr/lib/systemd/user/caramos-indexd.timer; do
               if [ -e "config/includes.chroot/${usub}" ]; then
                 mkdir -p "work/ota-stage/$(dirname "${usub}")"
                 cp -L "config/includes.chroot/${usub}" "work/ota-stage/${usub}"

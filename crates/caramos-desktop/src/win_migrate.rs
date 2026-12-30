@@ -395,6 +395,32 @@ pub fn is_valid_block_device_path(device: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Kiểm tra phân vùng Windows đã gắn có chứa tệp ngủ đông `hiberfil.sys` (Fast Startup / Hibernate).
+pub fn has_windows_hibernation_file(mount_root: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(mount_root) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("hiberfil.sys")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Nhận diện thông báo lỗi NTFS do Windows đang bật Fast Startup hoặc còn ngủ đông.
+pub fn is_hibernated_ntfs_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("hibernated")
+        || lower.contains("unsafe state")
+        || lower.contains("fast restart")
+        || lower.contains("metadata kept in windows cache")
+}
+
 /// Gắn phân vùng NTFS ở chế độ **chỉ-đọc (`ro`)** qua `udisksctl` để tuyệt đối không sửa dữ liệu Windows.
 pub fn mount_ntfs_readonly(device: &str) -> Result<PathBuf, String> {
     if !is_valid_block_device_path(device) {
@@ -415,7 +441,9 @@ pub fn mount_ntfs_readonly(device: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("Không chạy được udisksctl: {}", e))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
+        return Err(if is_hibernated_ntfs_error(&err) {
+            "Phân vùng Windows đang ở trạng thái ngủ đông (Fast Startup). Hãy khởi động lại vào Windows, giữ phím Shift khi bấm Shut down (hoặc chạy: powercfg /h off) rồi thử lại.".to_string()
+        } else if err.is_empty() {
             "Không thể gắn chỉ-đọc phân vùng NTFS (kiểm tra Fast Startup / Hibernation trên Windows).".to_string()
         } else {
             err

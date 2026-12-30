@@ -17,6 +17,9 @@ fn pick_first_existing(base: &Path, names: &[&str], required_child: &str) -> Opt
 }
 
 fn has_be_vietnam_pro_font() -> bool {
+    if Path::new("/usr/share/fonts/truetype/be-vietnam-pro").is_dir() {
+        return true;
+    }
     Command::new("fc-list")
         .args([":", "family"])
         .stdout(Stdio::piped())
@@ -440,30 +443,45 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
 
     match de {
         control::DesktopEnv::Gnome => {
-            gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
-            gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
-            gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
-            gsettings_set("org.gnome.desktop.interface", "document-font-name", ui_font);
-            gsettings_set("org.gnome.desktop.interface", "font-hinting", "slight");
-            gsettings_set(
-                "org.gnome.desktop.interface",
-                "font-antialiasing",
-                "grayscale",
-            );
-            gsettings_set(
-                "org.gnome.desktop.wm.preferences",
-                "titlebar-font",
-                title_font,
-            );
-            gsettings_set("org.gnome.desktop.interface", "clock-show-weekday", "true");
-            gsettings_set("org.gnome.desktop.interface", "enable-hot-corners", "false");
-            gsettings_set(
-                "org.gnome.desktop.wm.preferences",
-                "button-layout",
-                ":minimize,maximize,close",
-            );
+            let live_fast = is_live_session() && !force;
+            if live_fast {
+                let probe = crate::graphics_env::probe_host_graphics();
+                let low_ram_bios = !probe.is_uefi
+                    && probe
+                        .mem_total_kib
+                        .is_some_and(|kib| kib <= 4 * 1024 * 1024 + 512 * 1024);
+                if probe.has_safemode || probe.has_nomodeset || low_ram_bios {
+                    gsettings_set("org.gnome.desktop.interface", "enable-animations", "false");
+                }
+            } else {
+                gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
+                gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
+                gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
+                gsettings_set("org.gnome.desktop.interface", "document-font-name", ui_font);
+                gsettings_set("org.gnome.desktop.interface", "font-hinting", "slight");
+                gsettings_set(
+                    "org.gnome.desktop.interface",
+                    "font-antialiasing",
+                    "grayscale",
+                );
+                gsettings_set(
+                    "org.gnome.desktop.wm.preferences",
+                    "titlebar-font",
+                    title_font,
+                );
+                gsettings_set("org.gnome.desktop.interface", "clock-show-weekday", "true");
+                gsettings_set("org.gnome.desktop.interface", "enable-hot-corners", "false");
+                gsettings_set(
+                    "org.gnome.desktop.wm.preferences",
+                    "button-layout",
+                    ":minimize,maximize,close",
+                );
+            }
         }
         control::DesktopEnv::Xfce => {
+            if env::var("CARAMOS_DISABLE_XFWM_COMPOSITING").as_deref() == Ok("1") {
+                control::xfconf_set("xfwm4", "/general/use_compositing", "bool", "false");
+            }
             control::xfconf_set("xsettings", "/Net/ThemeName", "string", &gtk_theme);
             control::xfconf_set("xsettings", "/Net/IconThemeName", "string", &icon_theme);
             control::xfconf_set("xsettings", "/Gtk/FontName", "string", ui_font);

@@ -584,6 +584,74 @@ installEFIFallback: true
         bootloader_conf.as_bytes(),
     )?;
 
+    // Tinh chỉnh Calamares 3.3 đậm chất CaramOS: kiểm tra ngoại tuyến, múi giờ Việt Nam,
+    // an toàn khi chia ổ đĩa (không chọn sẵn xóa ổ, không tạo swap file vì đã dùng ZRAM zstd)
+    let welcome_conf = r##"---
+showSupportUrl: true
+showKnownIssuesUrl: true
+showReleaseNotesUrl: false
+showDonateUrl: false
+
+requirements:
+    requiredStorage: 15
+    requiredRam: 1.5
+    check:
+        - storage
+        - ram
+        - power
+        - root
+        - screen
+    required:
+        - storage
+        - root
+
+geoip:
+    style: none
+"##;
+    atomic_write_file(
+        &rootfs.join("etc/calamares/modules/welcome.conf"),
+        welcome_conf.as_bytes(),
+    )?;
+
+    let locale_conf = r##"---
+region: "Asia"
+zone: "Ho_Chi_Minh"
+localeGenPath: "/etc/locale.gen"
+geoip:
+    style: none
+"##;
+    atomic_write_file(
+        &rootfs.join("etc/calamares/modules/locale.conf"),
+        locale_conf.as_bytes(),
+    )?;
+
+    let partition_conf = r##"---
+efiSystemPartition: "/boot/efi"
+efiSystemPartitionSize: 512M
+defaultFileSystemType: "ext4"
+availableFileSystemTypes: ["ext4", "btrfs", "xfs"]
+drawNestedPartitions: false
+alwaysShowPartitionLabels: true
+allowManualPartitioning: true
+initialPartitioningChoice: none
+initialSwapChoice: none
+enableLuksAutomatedPartitioning: true
+"##;
+    atomic_write_file(
+        &rootfs.join("etc/calamares/modules/partition.conf"),
+        partition_conf.as_bytes(),
+    )?;
+
+    let finished_conf = r##"---
+restartNowEnabled: true
+restartNowChecked: true
+restartNowCommand: "systemctl -i reboot"
+"##;
+    atomic_write_file(
+        &rootfs.join("etc/calamares/modules/finished.conf"),
+        finished_conf.as_bytes(),
+    )?;
+
     // Thay script `bootloader-config` đòi mạng của calamares-settings-debian bằng liên kết đa-lệnh thuần Rust
     let bl_cfg_path = rootfs.join("usr/sbin/bootloader-config");
     if bl_cfg_path.exists() {
@@ -1005,5 +1073,21 @@ msgstr[0] "%d mục"
             fs::read_to_string(dir.path().join("etc/calamares/modules/users.conf")).unwrap();
         assert!(users.contains("sudoersGroup: sudo"));
         assert!(users.contains("sudoersConfigureWithGroup: true"));
+        let welcome =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/welcome.conf")).unwrap();
+        assert!(welcome.contains("style: none"));
+        assert!(welcome.contains("requiredStorage: 15"));
+        let locale =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/locale.conf")).unwrap();
+        assert!(locale.contains("zone: \"Ho_Chi_Minh\""));
+        assert!(locale.contains("style: none"));
+        let part =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/partition.conf")).unwrap();
+        assert!(part.contains("initialPartitioningChoice: none"));
+        assert!(part.contains("initialSwapChoice: none"));
+        assert!(part.contains("enableLuksAutomatedPartitioning: true"));
+        let fin =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/finished.conf")).unwrap();
+        assert!(fin.contains("restartNowEnabled: true"));
     }
 }

@@ -29,7 +29,7 @@ terminal-border: "0"
 
 + boot_menu {
         left = 7%
-        width = 860
+        width = 86%
         top = 34%
         height = 66%-110
         item_font = "DejaVu Sans Bold 24"
@@ -49,7 +49,7 @@ terminal-border: "0"
 + label {
         id = "__timeout__"
         left = 7%
-        width = 860
+        width = 86%
         top = 100%-104
         height = 28
         font = "DejaVu Sans Regular 18"
@@ -59,7 +59,7 @@ terminal-border: "0"
 
 + label {
         left = 7%
-        width = 860
+        width = 86%
         top = 100%-66
         height = 26
         font = "DejaVu Sans Regular 18"

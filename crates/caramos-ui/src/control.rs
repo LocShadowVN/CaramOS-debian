@@ -1101,12 +1101,22 @@ pub(crate) fn patch_lightdm_conf_for_live(raw: &str, session: &str) -> String {
     format!("{}\n", out.join("\n"))
 }
 
+#[cfg(test)]
 pub(crate) fn patch_gdm3_conf_for_live(raw: &str) -> String {
+    patch_gdm3_conf_for_live_with_wayland(raw, true)
+}
+
+pub(crate) fn patch_gdm3_conf_for_live_with_wayland(raw: &str, wayland_enable: bool) -> String {
     let mut out = Vec::new();
     let mut in_daemon = false;
     let mut injected = false;
+    let wayland_line = if wayland_enable {
+        "WaylandEnable=true"
+    } else {
+        "WaylandEnable=false"
+    };
     let live_block = [
-        "WaylandEnable=true",
+        wayland_line,
         "AutomaticLoginEnable=True",
         "AutomaticLogin=user",
     ];
@@ -1284,6 +1294,16 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
         }
     }
 
+    let lotus_service_exists = Path::new("/usr/lib/systemd/system/fcitx5-lotus-server@.service")
+        .exists()
+        || Path::new("/lib/systemd/system/fcitx5-lotus-server@.service").exists();
+    if lotus_service_exists && Path::new("/run/systemd/system").is_dir() {
+        let _ = run_quiet(
+            "systemctl",
+            &["--no-block", "start", "fcitx5-lotus-server@user.service"],
+        );
+    }
+
     atomic_write_bytes_with_mode(
         Path::new("/etc/sudoers.d/caramos-live"),
         b"user ALL=(ALL) NOPASSWD: ALL\n",
@@ -1312,10 +1332,24 @@ polkit.addRule(function(action, subject) {
 
     match edition.as_str() {
         "desktop" => {
+            let probe = crate::graphics_env::probe_host_graphics();
+            let wayland_ok = !crate::graphics_env::should_prefer_xorg_for_live(&probe);
             let gdm_conf = Path::new("/etc/gdm3/daemon.conf");
             let existing = fs::read_to_string(gdm_conf).unwrap_or_default();
-            let patched = patch_gdm3_conf_for_live(&existing);
+            let patched = patch_gdm3_conf_for_live_with_wayland(&existing, wayland_ok);
             atomic_write_bytes(gdm_conf, patched.as_bytes())?;
+
+            let decision = crate::graphics_env::compute_graphics_env(&probe);
+            let live_gfx_env = Path::new("/etc/environment.d/60-caramos-live-graphics.conf");
+            if !decision.env_vars.is_empty() {
+                let mut body = String::new();
+                for (k, v) in &decision.env_vars {
+                    body.push_str(&format!("{}={}\n", k, v));
+                }
+                let _ = atomic_write_bytes(live_gfx_env, body.as_bytes());
+            } else {
+                let _ = fs::remove_file(live_gfx_env);
+            }
         }
         "server" => {
             let getty_dropin = "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin user --noclear %I $TERM\n";
@@ -1803,6 +1837,7 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         "/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf",
         "/etc/systemd/system/gdm3.service.d/10-caramos-live-order.conf",
         "/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf",
+        "/etc/environment.d/60-caramos-live-graphics.conf",
     ] {
         let _ = fs::remove_file(live_artifact);
     }
@@ -1895,8 +1930,241 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         let _ = atomic_write_bytes(Path::new("/etc/caramos-freeze.conf"), freeze_cfg.as_bytes());
     }
 
+    let _ = cleanup_orphan_boot_kernels(
+        Path::new("/boot"),
+        &[Path::new("/lib/modules"), Path::new("/usr/lib/modules")],
+    );
     run_install_bootloader()?;
     Ok(())
+}
+
+/// Dọn các nhân Linux mồ côi trong `/boot` không còn thư mục module tương ứng trong `/lib/modules`
+/// khi cài đè lên phân vùng hệ thống cũ (tương đương hook `70caramos_old_kernels` của CaramOS 1.7.0.3).
+/// Bảo vệ tuyệt đối: nếu không còn nhân hợp lệ nào thì KHÔNG xóa gì.
+pub fn cleanup_orphan_boot_kernels(boot_dir: &Path, modules_dirs: &[&Path]) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(boot_dir) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(rest) = name.strip_prefix("vmlinuz-") else {
+            continue;
+        };
+        let ver = rest.strip_suffix(".efi.signed").unwrap_or(rest).to_string();
+        if !ver.is_empty() && !versions.iter().any(|v| v == &ver) {
+            versions.push(ver);
+        }
+    }
+    if versions.is_empty() {
+        return Vec::new();
+    }
+
+    let has_modules = |ver: &str| modules_dirs.iter().any(|d| d.join(ver).is_dir());
+    let valid_count = versions.iter().filter(|v| has_modules(v)).count();
+    if valid_count == 0 {
+        return Vec::new();
+    }
+
+    let mut removed = Vec::new();
+    for ver in versions {
+        if has_modules(&ver) {
+            continue;
+        }
+        for fname in [
+            format!("vmlinuz-{ver}"),
+            format!("vmlinuz-{ver}.efi.signed"),
+            format!("initrd.img-{ver}"),
+            format!("System.map-{ver}"),
+            format!("config-{ver}"),
+        ] {
+            let p = boot_dir.join(fname);
+            if p.is_file() || p.symlink_metadata().is_ok() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+        removed.push(ver);
+    }
+
+    if !removed.is_empty() {
+        let mut symlink_candidates = vec![boot_dir.join("vmlinuz"), boot_dir.join("initrd.img")];
+        if let Some(parent) = boot_dir.parent() {
+            symlink_candidates.push(parent.join("vmlinuz"));
+            symlink_candidates.push(parent.join("initrd.img"));
+        }
+        for link in symlink_candidates {
+            let Ok(meta) = fs::symlink_metadata(&link) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() && !link.exists() {
+                let _ = fs::remove_file(&link);
+            }
+        }
+    }
+    removed
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsInstallHazard {
+    pub device: String,
+    pub label: String,
+    pub kind: &'static str,
+}
+
+pub fn parse_lsblk_windows_hazards(
+    lsblk_json: &str,
+    hiber_checker: impl Fn(&Path) -> bool,
+) -> Vec<WindowsInstallHazard> {
+    #[derive(serde::Deserialize)]
+    struct LsblkOut {
+        #[serde(default)]
+        blockdevices: Vec<LsblkDev>,
+    }
+    #[derive(serde::Deserialize)]
+    struct LsblkDev {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        fstype: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        mountpoint: Option<String>,
+        #[serde(default)]
+        children: Vec<LsblkDev>,
+    }
+
+    fn walk(
+        dev: &LsblkDev,
+        hiber_checker: &impl Fn(&Path) -> bool,
+        out: &mut Vec<WindowsInstallHazard>,
+    ) {
+        let device = dev
+            .path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| dev.name.as_deref().map(|n| format!("/dev/{n}")))
+            .unwrap_or_default();
+        let label = dev.label.clone().unwrap_or_default();
+        let fstype = dev.fstype.as_deref().unwrap_or("").trim();
+
+        if fstype.eq_ignore_ascii_case("bitlocker") {
+            out.push(WindowsInstallHazard {
+                device: device.clone(),
+                label: label.clone(),
+                kind: "bitlocker",
+            });
+        } else if (fstype.eq_ignore_ascii_case("ntfs") || fstype.eq_ignore_ascii_case("ntfs3"))
+            && dev
+                .mountpoint
+                .as_deref()
+                .is_some_and(|mp| !mp.is_empty() && hiber_checker(Path::new(mp)))
+        {
+            out.push(WindowsInstallHazard {
+                device: device.clone(),
+                label: label.clone(),
+                kind: "hibernation",
+            });
+        }
+        for child in &dev.children {
+            walk(child, hiber_checker, out);
+        }
+    }
+
+    let Ok(parsed) = serde_json::from_str::<LsblkOut>(lsblk_json) else {
+        return Vec::new();
+    };
+    let mut hazards = Vec::new();
+    for dev in &parsed.blockdevices {
+        walk(dev, &hiber_checker, &mut hazards);
+    }
+    hazards
+}
+
+fn dir_contains_hiberfil(mount_root: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(mount_root) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("hiberfil.sys")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn detect_windows_install_hazards() -> Vec<WindowsInstallHazard> {
+    let Ok(out) = Command::new(resolve_sys_bin("lsblk"))
+        .args(["-J", "-o", "NAME,PATH,FSTYPE,LABEL,MOUNTPOINT"])
+        .env("PATH", SYS_PATH)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_lsblk_windows_hazards(&String::from_utf8_lossy(&out.stdout), dir_contains_hiberfil)
+}
+
+fn confirm_windows_install_hazards(hazards: &[WindowsInstallHazard]) -> bool {
+    if hazards.is_empty() {
+        return true;
+    }
+    let zenity = resolve_sys_bin("zenity");
+    if !zenity.is_file() && zenity != Path::new("zenity") {
+        return true;
+    }
+    let mut lines = Vec::new();
+    for h in hazards {
+        let lbl = if h.label.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", h.label)
+        };
+        let desc = if h.kind == "bitlocker" {
+            "đang khóa BitLocker"
+        } else {
+            "còn tệp ngủ đông hiberfil.sys (Fast Startup)"
+        };
+        lines.push(format!("• {}{} — {}", h.device, lbl, desc));
+    }
+    let text = format!(
+        "Phát hiện phân vùng Windows cần lưu ý trước khi chia lại ổ đĩa cài song song:\n\n{}\n\n\
+         Để tránh mất dữ liệu hoặc không thu nhỏ được ổ Windows:\n\
+         1. Vào Windows, giữ Shift khi bấm Shut down (hoặc chạy: powercfg /h off).\n\
+         2. Nếu có BitLocker, tạm tắt/sao lưu khóa khôi phục trước khi phân vùng.\n\n\
+         Bạn vẫn muốn tiếp tục mở trình cài đặt?",
+        lines.join("\n")
+    );
+    match Command::new(zenity)
+        .args([
+            "--question",
+            "--icon=dialog-warning",
+            "--title=Lưu ý an toàn khi cài song song Windows",
+            "--ok-label=Tiếp tục cài đặt",
+            "--cancel-label=Đóng lại",
+            "--width=520",
+            "--text",
+            &text,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(st) => st.success(),
+        Err(_) => true,
+    }
 }
 
 pub(crate) fn is_valid_x11_display(raw: &str) -> bool {
@@ -2058,6 +2326,13 @@ pub fn run_launch_installer() -> Result<(), CaramUiError> {
         let msg = "Không tìm thấy /usr/bin/calamares trong hệ thống.";
         notify_installer_error("Không thể mở Trình cài đặt CaramOS", msg);
         return Err(CaramUiError::SystemCommand(msg.to_string()));
+    }
+
+    if !is_running_as_root() {
+        let hazards = detect_windows_install_hazards();
+        if !confirm_windows_install_hazards(&hazards) {
+            return Ok(());
+        }
     }
 
     let display = env::var("DISPLAY")
@@ -2802,6 +3077,11 @@ mod tests {
         assert!(gdm_live.contains("WaylandEnable=true"));
         assert!(gdm_live.contains("AutomaticLoginEnable=True"));
         assert!(gdm_live.contains("AutomaticLogin=user"));
+        let gdm_xorg =
+            patch_gdm3_conf_for_live_with_wayland("[daemon]\nWaylandEnable=true\n", false);
+        assert!(gdm_xorg.contains("WaylandEnable=false"));
+        assert!(!gdm_xorg.contains("WaylandEnable=true"));
+        assert!(gdm_xorg.contains("AutomaticLogin=user"));
         let gdm_clean = clean_gdm3_conf_post_install(&gdm_live);
         assert!(!gdm_clean.contains("AutomaticLogin=user"));
         assert!(gdm_clean.contains("WaylandEnable=true"));
@@ -2818,5 +3098,95 @@ mod tests {
         let css = render_shell_accent_css("#2f7148");
         assert!(css.contains("#2f7148"));
         assert!(css.contains("rgba(47, 113, 72,"));
+    }
+
+    #[test]
+    fn cleanup_orphan_boot_kernels_and_windows_hazards_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 2,000 synthetic /boot + /lib/modules reinstall cases
+        for case_idx in 0usize..2000usize {
+            let case_root = dir.path().join(format!("c{case_idx}"));
+            let boot = case_root.join("boot");
+            let mods = case_root.join("lib/modules");
+            fs::create_dir_all(&boot).unwrap();
+            fs::create_dir_all(&mods).unwrap();
+
+            let k_old = format!("6.12.{}-amd64", case_idx % 20);
+            let k_new = format!("6.12.{}-amd64", 100 + (case_idx % 20));
+            let has_old_mods = case_idx % 5 == 0;
+            let has_new_mods = case_idx % 7 != 0;
+
+            fs::write(boot.join(format!("vmlinuz-{k_old}")), b"old").unwrap();
+            if case_idx % 3 == 0 {
+                fs::write(boot.join(format!("vmlinuz-{k_old}.efi.signed")), b"oldsig").unwrap();
+            }
+            fs::write(boot.join(format!("initrd.img-{k_old}")), b"oldrd").unwrap();
+            fs::write(boot.join(format!("System.map-{k_old}")), b"oldmap").unwrap();
+            fs::write(boot.join(format!("config-{k_old}")), b"oldcfg").unwrap();
+
+            fs::write(boot.join(format!("vmlinuz-{k_new}")), b"new").unwrap();
+            fs::write(boot.join(format!("initrd.img-{k_new}")), b"newrd").unwrap();
+
+            if has_old_mods {
+                fs::create_dir_all(mods.join(&k_old)).unwrap();
+            }
+            if has_new_mods {
+                fs::create_dir_all(mods.join(&k_new)).unwrap();
+            }
+
+            #[cfg(unix)]
+            {
+                let _ =
+                    std::os::unix::fs::symlink(format!("vmlinuz-{k_old}"), boot.join("vmlinuz"));
+            }
+
+            let removed = cleanup_orphan_boot_kernels(&boot, &[&mods]);
+            if !has_old_mods && !has_new_mods {
+                // Safety invariant: never delete when zero valid kernels exist
+                assert!(removed.is_empty());
+                assert!(boot.join(format!("vmlinuz-{k_old}")).is_file());
+                assert!(boot.join(format!("vmlinuz-{k_new}")).is_file());
+            } else {
+                if !has_old_mods {
+                    assert!(removed.contains(&k_old));
+                    assert!(!boot.join(format!("vmlinuz-{k_old}")).exists());
+                    assert!(!boot.join(format!("vmlinuz-{k_old}.efi.signed")).exists());
+                    assert!(!boot.join(format!("initrd.img-{k_old}")).exists());
+                    assert!(!boot.join(format!("System.map-{k_old}")).exists());
+                    assert!(!boot.join(format!("config-{k_old}")).exists());
+                    #[cfg(unix)]
+                    assert!(fs::symlink_metadata(boot.join("vmlinuz")).is_err());
+                } else {
+                    assert!(boot.join(format!("vmlinuz-{k_old}")).is_file());
+                }
+                if has_new_mods {
+                    assert!(boot.join(format!("vmlinuz-{k_new}")).is_file());
+                }
+            }
+            let _ = fs::remove_dir_all(&case_root);
+        }
+
+        let lsblk = r#"{
+          "blockdevices": [
+            {
+              "name": "nvme0n1",
+              "path": "/dev/nvme0n1",
+              "children": [
+                {"name": "nvme0n1p1", "path": "/dev/nvme0n1p1", "fstype": "vfat", "label": "EFI", "mountpoint": "/boot/efi"},
+                {"name": "nvme0n1p2", "path": "/dev/nvme0n1p2", "fstype": "BitLocker", "label": "OS", "mountpoint": null},
+                {"name": "nvme0n1p3", "path": "/dev/nvme0n1p3", "fstype": "ntfs", "label": "Windows", "mountpoint": "/mnt/win"},
+                {"name": "nvme0n1p4", "path": "/dev/nvme0n1p4", "fstype": "ntfs3", "label": "Data", "mountpoint": "/mnt/data"}
+              ]
+            }
+          ]
+        }"#;
+        let hazards = parse_lsblk_windows_hazards(lsblk, |mp| mp == Path::new("/mnt/win"));
+        assert_eq!(hazards.len(), 2);
+        assert_eq!(hazards[0].device, "/dev/nvme0n1p2");
+        assert_eq!(hazards[0].kind, "bitlocker");
+        assert_eq!(hazards[1].device, "/dev/nvme0n1p3");
+        assert_eq!(hazards[1].kind, "hibernation");
+        assert!(parse_lsblk_windows_hazards("{invalid", |_| true).is_empty());
     }
 }

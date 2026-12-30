@@ -392,7 +392,8 @@ pub(crate) fn render_installed_limine_conf_with_prefix(
          interface_branding: CaramOS {v} ({ed})\n\
          interface_branding_colour: 3\n\
          wallpaper: boot():{pfx}/limine/background.png\n\
-         wallpaper_style: stretched\n\
+         wallpaper_style: centered\n\
+         backdrop: 0b0d12\n\
          term_background: 0b0d12\n\
          term_foreground: e8e2d8\n\
          term_palette_bright: 5c5955;e06c75;56b6c2;f6a623;61afef;c678dd;56b6c2;ffffff\n\n",
@@ -1330,6 +1331,7 @@ const OTA_SYS_SYNC_MAP: &[(&str, u32)] = &[
     ("etc/modprobe.d/60-caramos-legacy-bios.conf", 0o644),
     ("etc/sysctl.d/60-caramos-memory.conf", 0o644),
     ("etc/systemd/journald.conf.d/60-caramos-ram.conf", 0o644),
+    ("etc/plymouth/plymouthd.conf", 0o644),
     ("etc/xdg/mimeapps.list", 0o644),
     ("etc/skel/.face", 0o644),
     (
@@ -1670,6 +1672,8 @@ mod tests {
         );
         assert!(efi_conf.contains("boot():/caramos-boot/vmlinuz-6.12.22-amd64"));
         assert!(efi_conf.contains("boot():/caramos-boot/limine/background.png"));
+        assert!(conf.contains("wallpaper_style: centered"));
+        assert!(!conf.contains("wallpaper_style: stretched"));
     }
 
     #[test]

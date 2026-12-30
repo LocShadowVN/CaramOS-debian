@@ -464,8 +464,11 @@ fn gnome_extension_js_css_and_multimonitor_contract() -> Result<(), String> {
         .join("config/includes.edition/education/usr/share/caramos/xfce/panel-islands-dark.css");
 
     if tool_exists("node") {
+        let mjs_tmp = TempDir::new().map_err(|e| format!("tempdir mjs: {e}"))?;
+        let mjs_path = mjs_tmp.path().join("extension.mjs");
+        fs::copy(&ext_js, &mjs_path).map_err(|e| format!("copy extension.mjs: {e}"))?;
         let out = Command::new("node")
-            .args(["--check", &ext_js.to_string_lossy()])
+            .args(["--check", &mjs_path.to_string_lossy()])
             .output()
             .map_err(|e| format!("Lỗi chạy node --check: {e}"))?;
         if !out.status.success() {

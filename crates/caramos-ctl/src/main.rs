@@ -855,9 +855,14 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
     for req in [
         "etc/calamares/settings.conf",
         "etc/calamares/branding/caramos/branding.desc",
+        "etc/calamares/branding/caramos/stylesheet.qss",
         "etc/calamares/branding/caramos/show.qml",
         "etc/calamares/branding/caramos/logo.png",
         "etc/calamares/branding/caramos/welcome.png",
+        "etc/calamares/modules/welcome.conf",
+        "etc/calamares/modules/locale.conf",
+        "etc/calamares/modules/partition.conf",
+        "etc/calamares/modules/finished.conf",
         "etc/calamares/modules/shellprocess-caramos.conf",
         "usr/share/applications/install-caramos.desktop",
     ] {
@@ -2452,6 +2457,7 @@ impl IsoBuildPipeline {
                 for rel in [
                     "etc/lightdm",
                     "etc/gdm3",
+                    "etc/plymouth",
                     "etc/dconf",
                     "etc/calamares",
                     "etc/skel/.face",
@@ -2683,7 +2689,7 @@ WantedBy=multi-user.target graphical.target
         )?;
 
         let dm_order = r##"[Unit]
-After=live-config.service caramos-live-setup.service systemd-user-sessions.service plymouth-quit.service
+After=live-config.service caramos-live-setup.service systemd-user-sessions.service
 "##;
         match self.config.edition {
             Edition::Desktop => {
@@ -3078,6 +3084,35 @@ volumes-visible=false
         } else {
             "Khởi động tương thích (nomodeset)"
         };
+        let safemode_cmdline = format!("{} caramos.safemode=1", compat_cmdline);
+        let safemode_entry_grub = if self.config.edition.is_graphical() {
+            format!(
+                "\nmenuentry \"CaramOS {v} ({ed}) — Chế độ An toàn cho máy BIOS cũ / RAM yếu\" {{\n\
+                     echo -e '\\n  Đang nạp CaramOS {v} (chế độ An toàn BIOS cũ / RAM yếu)...'\n\
+                     linux /live/vmlinuz {safe}\n\
+                     initrd /live/initrd.img\n\
+                 }}\n",
+                v = version,
+                ed = ed_label,
+                safe = safemode_cmdline,
+            )
+        } else {
+            String::new()
+        };
+        let safemode_entry_limine = if self.config.edition.is_graphical() {
+            format!(
+                "\n/CaramOS {v} {ed} (Chế độ An toàn — BIOS cũ / RAM yếu)\n\
+                     protocol: linux\n\
+                     kernel_path: boot():/live/vmlinuz\n\
+                     module_path: boot():/live/initrd.img\n\
+                     cmdline: {safe}\n",
+                v = version,
+                ed = ed_label,
+                safe = safemode_cmdline,
+            )
+        } else {
+            String::new()
+        };
 
         match self.config.bootloader {
             Bootloader::Grub => {
@@ -3127,7 +3162,12 @@ volumes-visible=false
                          loadfont /boot/grub/fonts/dejavu-sans-18.pf2\n\
                          loadfont /boot/grub/fonts/dejavu-sans-bold-24.pf2\n\
                          loadfont /boot/grub/fonts/dejavu-sans-mono-20.pf2\n\
-                         set gfxmode=auto\n\
+                         if [ \"${{grub_platform}}\" = \"pc\" ]; then\n\
+                             set gfxmode=1920x1080x32,1920x1080,1600x900x32,1366x768x32,1366x768,1280x720x32,1280x720,1280x800x32,1024x768x32,auto\n\
+                         else\n\
+                             set gfxmode=auto\n\
+                         fi\n\
+                         set gfxpayload=keep\n\
                          terminal_output gfxterm\n\
                      fi\n\
                      if [ -f /boot/grub/themes/caramos/theme.txt ]; then\n\
@@ -3143,7 +3183,7 @@ volumes-visible=false
                          echo -e '\\n  Đang nạp CaramOS {v} (chế độ tương thích)...'\n\
                          linux /live/vmlinuz {compat}\n\
                          initrd /live/initrd.img\n\
-                     }}\n\n\
+                     }}\n{safe_entry}\n\
                      if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
                          menuentry \"Cài đặt UEFI Firmware\" {{\n\
                              fwsetup\n\
@@ -3154,6 +3194,7 @@ volumes-visible=false
                     cmd = base_cmdline,
                     compat = compat_cmdline,
                     compat_label = compat_label,
+                    safe_entry = safemode_entry_grub,
                 );
                 atomic_write_file(&grub_dir.join("grub.cfg"), grub_cfg.as_bytes())?;
             }
@@ -3180,7 +3221,8 @@ volumes-visible=false
                      interface_branding: CaramOS {v} ({ed})\n\
                      interface_branding_colour: 3\n\
                      wallpaper: boot():/boot/limine/background.png\n\
-                     wallpaper_style: stretched\n\
+                     wallpaper_style: centered\n\
+                     backdrop: 0b0d12\n\
                      term_background: 0b0d12\n\
                      term_foreground: e8e2d8\n\
                      term_palette_bright: 5c5955;e06c75;56b6c2;f6a623;61afef;c678dd;56b6c2;ffffff\n\n\
@@ -3193,11 +3235,12 @@ volumes-visible=false
                          protocol: linux\n\
                          kernel_path: boot():/live/vmlinuz\n\
                          module_path: boot():/live/initrd.img\n\
-                         cmdline: {compat}\n",
+                         cmdline: {compat}\n{safe_limine}",
                     v = version,
                     ed = ed_label,
                     cmd = base_cmdline,
                     compat = compat_cmdline,
+                    safe_limine = safemode_entry_limine,
                 );
                 atomic_write_file(&limine_stage.join("limine.conf"), limine_conf.as_bytes())?;
             }
@@ -3288,19 +3331,19 @@ volumes-visible=false
                     &rootfs_s,
                     &sq_s,
                     "-comp",
-                    "xz",
+                    "zstd",
+                    "-Xcompression-level",
+                    "15",
                     "-b",
-                    "1M",
-                    "-Xbcj",
-                    "x86",
+                    "256K",
                     "-noappend",
                 ],
-                "mksquashfs (xz release)",
+                "mksquashfs (zstd release)",
             )?;
         } else {
             run_cmd_checked(
                 "mksquashfs",
-                &[&rootfs_s, &sq_s, "-comp", "zstd", "-noappend"],
+                &[&rootfs_s, &sq_s, "-comp", "zstd", "-b", "256K", "-noappend"],
                 "mksquashfs (zstd dev)",
             )?;
         }

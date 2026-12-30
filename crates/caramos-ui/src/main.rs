@@ -690,7 +690,7 @@ terminal-border: "0"
 
 + boot_menu {{
     left = 7%
-    width = 860
+    width = 86%
     top = 34%
     height = 66%-110
     item_font = "{item}"
@@ -709,7 +709,7 @@ terminal-border: "0"
 + label {{
     id = "__timeout__"
     left = 7%
-    width = 860
+    width = 86%
     top = 100%-104
     height = 28
     font = "{msg}"
@@ -719,7 +719,7 @@ terminal-border: "0"
 
 + label {{
     left = 7%
-    width = 860
+    width = 86%
     top = 100%-66
     height = 26
     font = "{msg}"
@@ -767,14 +767,14 @@ logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
         )?;
     }
 
-    // 5. Calamares Branding + Slideshow QtQuick (tương thích cả QtQuick 2 / Qt6; dùng raw string giữ nguyên thụt lề YAML)
+    // 5. Calamares Branding + QSS theme + Slideshow QtQuick 5 trang (tương thích Qt6 QML; giữ nguyên thụt lề YAML)
     let calamares_desc = format!(
         r##"---
 componentName: caramos
-welcomeStyleCalamares: true
+welcomeStyleCalamares: false
 welcomeExpandingLogo: true
 windowExpanding: normal
-windowSize: 920px,580px
+windowSize: 1020px,640px
 windowPlacement: center
 sidebar: widget
 navigation: widget
@@ -787,8 +787,9 @@ strings:
     versionedName:       "CaramOS {v} (Debian 13)"
     shortVersionedName:  "CaramOS {v}"
     bootloaderEntryName: "CaramOS"
-    productUrl:          "https://github.com/LocShadowVN/CaramOS-debian"
+    productUrl:          "https://caramos-debian.pages.dev"
     supportUrl:          "https://caramos-report.pages.dev"
+    knownIssuesUrl:      "https://github.com/LocShadowVN/CaramOS-debian/issues"
 
 images:
     productLogo:         "logo.png"
@@ -808,6 +809,96 @@ style:
         v = version
     );
 
+    let calamares_qss = r##"/* CaramOS Calamares 3.3 Custom Theme — Xanh lá rừng + Vàng hổ phách + Nền ngà ấm */
+QWidget {
+    font-family: "Be Vietnam Pro", "Noto Sans", sans-serif;
+    font-size: 13px;
+    color: #1f2a22;
+}
+
+#mainApp {
+    background-color: #faf8f2;
+}
+
+#sidebarApp {
+    background-color: #1f4f32;
+    border-right: 1px solid #163a24;
+}
+
+#view-button-next {
+    background-color: #1f4f32;
+    color: #ffffff;
+    border: none;
+    border-radius: 10px;
+    padding: 8px 20px;
+    font-weight: 600;
+}
+
+#view-button-next:hover {
+    background-color: #2b6b45;
+}
+
+#view-button-next:disabled {
+    background-color: #9cb3a4;
+    color: #f4f7f5;
+}
+
+#view-button-back {
+    background-color: #fffdf7;
+    color: #1f4f32;
+    border: 1px solid #c9d4cc;
+    border-radius: 10px;
+    padding: 8px 18px;
+    font-weight: 600;
+}
+
+#view-button-back:hover {
+    background-color: #eef3ef;
+}
+
+#view-button-cancel {
+    background-color: transparent;
+    color: #8f3b2e;
+    border: 1px solid #e2c5be;
+    border-radius: 10px;
+    padding: 8px 16px;
+}
+
+#view-button-cancel:hover {
+    background-color: #faece9;
+}
+
+QProgressBar {
+    background-color: #e6e3d8;
+    border: none;
+    border-radius: 6px;
+    height: 10px;
+    text-align: center;
+}
+
+QProgressBar::chunk {
+    background-color: #f59f22;
+    border-radius: 6px;
+}
+
+QLineEdit, QComboBox {
+    background-color: #ffffff;
+    border: 1px solid #cfd6cf;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: #1f2a22;
+}
+
+QLineEdit:focus, QComboBox:focus {
+    border: 1px solid #1f4f32;
+}
+
+QRadioButton, QCheckBox {
+    spacing: 8px;
+    color: #1f2a22;
+}
+"##;
+
     let calamares_qml = format!(
         r##"import QtQuick 2.0;
 
@@ -821,26 +912,36 @@ Item {{
     function onLeave() {{
         slideTimer.stop();
     }}
+    function goSlide(idx) {{
+        var n = root.slides.length;
+        root.currentSlide = ((idx % n) + n) % n;
+        slideTimer.restart();
+    }}
     property var slides: [
         {{
-            tag: "01 / 04 — CHÀO MỪNG ĐẾN VỚI CARAMOS {v}",
-            title: "Hệ điều hành Linux thuần Việt trên nền Debian 13",
-            body: "Gọn nhẹ, ổn định, khởi tạo trực tiếp từ kho thượng nguồn Debian 13 (Trixie) với toàn bộ công cụ hệ thống viết bằng Rust an toàn bộ nhớ."
+            tag: "01 / 05 — CARAMOS {v} (DEBIAN 13)",
+            title: "Lõi Rust siêu nhẹ, mượt mà cả máy BIOS cũ 4 GB RAM",
+            body: "Nén SquashFS ZSTD đọc nhanh gấp nhiều lần XZ trên USB 2.0, tự động bảo vệ Mutter/GTK4 trên GPU đời cũ, kèm chế độ An toàn khởi động dự phòng Xorg."
         }},
         {{
-            tag: "02 / 04 — TIẾNG VIỆT TỪ ĐẦU",
-            title: "Bộ gõ Fcitx5 Lotus & Phông chữ Be Vietnam Pro",
-            body: "Gõ tiếng Việt Telex mượt mà ngay từ lần đăng nhập đầu tiên. Chuyển nhanh Việt/Anh bằng Ctrl + Shift, bấm phím ` dưới Esc để mở bảng chế độ Lotus."
+            tag: "02 / 05 — TIẾNG VIỆT & MÁY IN QUEN THUỘC",
+            title: "Fcitx5 Lotus, Be Vietnam Pro & Canon LBP2900",
+            body: "Gõ tiếng Việt Telex chuẩn ngay sau khi cài mà không lệch phím mật khẩu. Tự nhận diện máy in Canon CAPT, HP, Brother, Epson chỉ bằng một chạm trong Driver Check."
         }},
         {{
-            tag: "03 / 04 — ĐỦ ỨNG DỤNG & MÁY IN QUEN THUỘC",
-            title: "Trung tâm Ứng dụng & Kiểm tra Driver một chạm",
-            body: "Chọn cài ONLYOFFICE, WPS, Google Chrome, Zalo, bộ phần mềm Giáo dục cùng trình điều khiển Wi-Fi, đồ họa NVIDIA và máy in Canon LBP2900 (CAPT)."
+            tag: "03 / 05 — KHO ỨNG DỤNG & TÌM NHANH ALT+SPACE",
+            title: "Tìm Flathub trực tiếp & chỉ mục tài liệu siêu nhẹ",
+            body: "Kho ứng dụng CaramOS lọc sạch gói thư viện Debian rườm rà, hỗ trợ tìm Flathub trực tiếp. Bấm Alt+Space để mở Tìm nhanh tệp Office và ứng dụng tức thì."
         }},
         {{
-            tag: "04 / 04 — ĐỒNG HÀNH CÙNG CỘNG ĐỒNG VNLF",
-            title: "Góp ý, hỗ trợ trực tiếp và cập nhật liền mạch",
-            body: "Biểu tượng dấu chấm hỏi ở góc phải thanh tác vụ giúp bạn gửi câu hỏi, báo lỗi tới cộng đồng Vietnam Linux Family và cập nhật hệ thống an toàn."
+            tag: "04 / 05 — GIAO DIỆN QUEN THUỘC & CHUYỂN TỪ WINDOWS",
+            title: "CaramOS Looks & Trình chuyển dữ liệu an toàn",
+            body: "Đổi phong cách giao diện Windows / macOS / 3 đảo nổi trong một chạm. Trình chuyển dữ liệu gắn phân vùng NTFS chỉ-đọc và cảnh báo ngủ đông/BitLocker."
+        }},
+        {{
+            tag: "05 / 05 — CỘNG ĐỒNG VNLF & PHÒNG MÁY TRƯỜNG HỌC",
+            title: "Đóng băng ổ đĩa, PXE Zero-Touch & sửa gói mất điện",
+            body: "Hỗ trợ triển khai phòng máy hàng loạt qua mạng LAN, đóng băng ổ cứng giữ bài tập học sinh, kiểm soát dung lượng cập nhật và sửa lỗi gói chỉ bằng một nút."
         }}
     ]
 
@@ -860,15 +961,15 @@ Item {{
         interval: 6500
         running: true
         repeat: true
-        onTriggered: root.currentSlide = (root.currentSlide + 1) % root.slides.length
+        onTriggered: root.goSlide(root.currentSlide + 1)
     }}
 
     Rectangle {{
         anchors.centerIn: parent
         width: parent.width * 0.84
-        height: parent.height * 0.64
+        height: parent.height * 0.66
         radius: 20
-        color: "#e6fffdf7"
+        color: "#ebfffdf7"
         border.color: "#e3dfd1"
         border.width: 1
 
@@ -898,7 +999,7 @@ Item {{
                 width: parent.width
                 text: root.slides[root.currentSlide].title
                 color: "#1f4f32"
-                font.pixelSize: 24
+                font.pixelSize: 23
                 font.bold: true
                 wrapMode: Text.WordWrap
             }}
@@ -917,15 +1018,57 @@ Item {{
     Row {{
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 22
+        anchors.bottomMargin: 20
         spacing: 10
+        Rectangle {{
+            width: 32
+            height: 26
+            radius: 13
+            color: "#661f4f32"
+            Text {{
+                anchors.centerIn: parent
+                text: "‹"
+                color: "#ffffff"
+                font.pixelSize: 18
+                font.bold: true
+            }}
+            MouseArea {{
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.goSlide(root.currentSlide - 1)
+            }}
+        }}
         Repeater {{
             model: root.slides.length
             Rectangle {{
-                width: index === root.currentSlide ? 26 : 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: index === root.currentSlide ? 28 : 10
                 height: 10
                 radius: 5
                 color: index === root.currentSlide ? "#f59f22" : "#88ffffff"
+                MouseArea {{
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.goSlide(index)
+                }}
+            }}
+        }}
+        Rectangle {{
+            width: 32
+            height: 26
+            radius: 13
+            color: "#661f4f32"
+            Text {{
+                anchors.centerIn: parent
+                text: "›"
+                color: "#ffffff"
+                font.pixelSize: 18
+                font.bold: true
+            }}
+            MouseArea {{
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.goSlide(root.currentSlide + 1)
             }}
         }}
     }}
@@ -936,6 +1079,10 @@ Item {{
     atomic_write_bytes(
         &calamares_dir.join("branding.desc"),
         calamares_desc.as_bytes(),
+    )?;
+    atomic_write_bytes(
+        &calamares_dir.join("stylesheet.qss"),
+        calamares_qss.as_bytes(),
     )?;
     atomic_write_bytes(&calamares_dir.join("show.qml"), calamares_qml.as_bytes())?;
 
@@ -1650,13 +1797,19 @@ mod tests {
         assert!(grub_txt.contains("desktop-image-scale-method: \"crop\""));
         assert!(grub_txt.contains("selected_item_pixmap_style = \"select_*.png\""));
         assert!(grub_txt.contains("terminal-width: \"100%\""));
+        assert!(grub_txt.contains("width = 86%"));
+        assert!(!grub_txt.contains("width = 860"));
         assert!(dir
             .path()
             .join("boot/grub/themes/caramos/splash.png")
             .is_file());
+        let qml =
+            fs::read_to_string(dir.path().join("etc/calamares/branding/caramos/show.qml")).unwrap();
+        assert!(qml.contains("05 / 05"));
+        assert!(qml.contains("MouseArea"));
         assert!(dir
             .path()
-            .join("etc/calamares/branding/caramos/show.qml")
+            .join("etc/calamares/branding/caramos/stylesheet.qss")
             .is_file());
         assert!(dir
             .path()
@@ -1671,6 +1824,7 @@ mod tests {
                 .join("etc/calamares/branding/caramos/branding.desc"),
         )
         .unwrap();
+        assert!(desc.contains("welcomeStyleCalamares: false"));
         assert!(desc.contains("strings:\n    productName:"));
         assert!(desc.contains("images:\n    productLogo:"));
         assert!(desc.contains("style:\n    sidebarBackground:"));
