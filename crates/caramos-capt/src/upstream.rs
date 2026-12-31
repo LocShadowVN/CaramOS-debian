@@ -116,6 +116,10 @@ fn is_tracked_ref(r: &str) -> bool {
     false
 }
 
+fn short_prefix(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
 fn ref_link(url: &str, r: &str, old: Option<&str>, new: Option<&str>) -> String {
     let base = web_url(url);
     if let Some(rest) = r.strip_prefix("refs/pull/") {
@@ -129,8 +133,8 @@ fn ref_link(url: &str, r: &str, old: Option<&str>, new: Option<&str>) -> String 
         return format!(
             "{}/compare/{}...{}",
             base,
-            &o[..o.len().min(12)],
-            &n[..n.len().min(12)]
+            short_prefix(o, 12),
+            short_prefix(n, 12)
         );
     }
     let short = r
@@ -178,7 +182,7 @@ pub fn diff_states(
                 "{}: new {} at {}: {}",
                 name,
                 r,
-                &n[..n.len().min(7)],
+                short_prefix(n, 7),
                 ref_link(url, r, None, Some(n))
             ));
         } else if let (Some(o), None) = (old, new) {
@@ -186,15 +190,15 @@ pub fn diff_states(
                 "{}: {} is gone (was {})",
                 name,
                 r,
-                &o[..o.len().min(7)]
+                short_prefix(o, 7)
             ));
         } else if let (Some(o), Some(n)) = (old, new) {
             lines.push(format!(
                 "{}: {} moved {} -> {}: {}",
                 name,
                 r,
-                &o[..o.len().min(7)],
-                &n[..n.len().min(7)],
+                short_prefix(o, 7),
+                short_prefix(n, 7),
                 ref_link(url, r, Some(o), Some(n))
             ));
         }
@@ -205,6 +209,8 @@ pub fn diff_states(
 pub fn next_upstream_version(current_upstream: &str, date: &str, short_sha: &str) -> String {
     if let Some((base, _)) = current_upstream.split_once("~git") {
         format!("{}~git{}.{}", base, date, short_sha)
+    } else if let Some((base, _)) = current_upstream.split_once("+git") {
+        format!("{}+git{}.{}", base, date, short_sha)
     } else {
         format!("{}+git{}.{}", current_upstream, date, short_sha)
     }
@@ -477,11 +483,24 @@ pub fn run_bump(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    if let Some(mut stdin) = gz.stdin.take() {
-        use std::io::Write;
-        stdin.write_all(&tar_bytes.stdout)?;
-    }
+    let tar_data = tar_bytes.stdout;
+    let writer_handle = gz.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            stdin.write_all(&tar_data)
+        })
+    });
     let gz_out = gz.wait_with_output()?;
+    if let Some(handle) = writer_handle {
+        match handle.join() {
+            Ok(res) => res?,
+            Err(_) => {
+                return Err(UpstreamError::Message(
+                    "gzip writer thread panicked".to_string(),
+                ));
+            }
+        }
+    }
     if !gz_out.status.success() {
         return Err(UpstreamError::Message("gzip failed".to_string()));
     }
@@ -508,7 +527,7 @@ pub fn run_bump(
                 "New upstream snapshot: {}, branch {} at {} ({}).",
                 owner_repo,
                 branch,
-                &commit[..7],
+                short_prefix(&commit, 7),
                 date
             ),
         ])
@@ -523,9 +542,9 @@ pub fn run_bump(
         "Pinned {} {} @ {} as {} (sha256 {}...)",
         owner_repo,
         branch,
-        &commit[..7],
+        short_prefix(&commit, 7),
         version,
-        &sha256[..16]
+        short_prefix(&sha256, 16)
     );
     Ok(0)
 }

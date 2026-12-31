@@ -6,7 +6,7 @@
 //! - Xuất dấu trang Chromium (Chrome/Edge/Cốc Cốc/Brave) sang HTML Netscape chuẩn, chặn XSS & `javascript:`.
 
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,10 @@ const MAX_SCAN_DEPTH: usize = 32;
 const MAX_BOOKMARK_DEPTH: usize = 64;
 const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BOOKMARK_JSON_BYTES: u64 = 32 * 1024 * 1024;
-const O_NOFOLLOW_FLAG: i32 = 0x20000;
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+const O_NOFOLLOW_FLAG: i32 = 0o100000;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW_FLAG: i32 = 0o400000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockPartition {
@@ -383,13 +386,18 @@ pub fn discover_windows_volumes() -> Vec<WindowsVolumeStatus> {
 }
 
 pub fn is_valid_block_device_path(device: &str) -> bool {
-    let Some(name) = device.strip_prefix("/dev/") else {
+    let (name, max_len) = if let Some(mapped) = device.strip_prefix("/dev/mapper/") {
+        (mapped, 128)
+    } else if let Some(direct) = device.strip_prefix("/dev/") {
+        (direct, 32)
+    } else {
         return false;
     };
     !name.is_empty()
-        && name.len() <= 32
+        && name.len() <= max_len
         && !name.starts_with('-')
         && !name.contains("..")
+        && !name.contains('/')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -938,13 +946,19 @@ where
 
     let total_files = work.len() + usize::from(want_bookmarks);
     let mut done_files = 0usize;
+    let mut dest_roots: HashMap<MigrateCategory, PathBuf> = HashMap::new();
+    for &cat in categories {
+        dest_roots.insert(cat, category_destination_dir(target_home, cat));
+    }
 
     for (cat, src, rel, sz) in work {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             break;
         }
-        let dest_root = category_destination_dir(target_home, cat);
+        let dest_root = dest_roots
+            .entry(cat)
+            .or_insert_with(|| category_destination_dir(target_home, cat));
         let raw_dst = dest_root.join(&rel);
         if let Some(parent) = raw_dst.parent() {
             if let Err(e) = fs::create_dir_all(parent) {

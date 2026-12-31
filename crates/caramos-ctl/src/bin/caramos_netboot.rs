@@ -315,10 +315,19 @@ struct IsoMountGuard(Option<PathBuf>);
 impl Drop for IsoMountGuard {
     fn drop(&mut self) {
         if let Some(mnt) = self.0.take() {
-            let _ = Command::new("umount")
+            let mnt_s = mnt.to_string_lossy().to_string();
+            let umount_ok = Command::new("umount")
                 .env("PATH", SYS_PATH)
-                .args(["--", &mnt.to_string_lossy()])
-                .status();
+                .args(["--", &mnt_s])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !umount_ok {
+                let _ = Command::new("umount")
+                    .env("PATH", SYS_PATH)
+                    .args(["-l", "--", &mnt_s])
+                    .status();
+            }
             let _ = fs::remove_dir(&mnt);
         }
     }
@@ -446,20 +455,30 @@ fn extract_live_from_iso(iso_path: &Path, dst_live_dir: &Path) -> Result<(), Net
 }
 
 fn parse_http_range(header_val: &str, file_len: u64) -> Option<(u64, u64)> {
-    let spec = header_val.trim().strip_prefix("bytes=")?;
-    let (start_s, end_s) = spec.split_once('-')?;
-    if file_len == 0 {
+    let trimmed = header_val.trim();
+    let (unit, spec_raw) = trimmed.split_once('=')?;
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
         return None;
     }
-    let start = start_s.trim().parse::<u64>().ok()?;
-    let end = if end_s.trim().is_empty() {
+    let spec = spec_raw.trim();
+    if spec.contains(',') || file_len == 0 {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_t = start_s.trim();
+    let end_t = end_s.trim();
+    if start_t.is_empty() {
+        let suffix = end_t.parse::<u64>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some((file_len.saturating_sub(suffix), file_len - 1));
+    }
+    let start = start_t.parse::<u64>().ok()?;
+    let end = if end_t.is_empty() {
         file_len.saturating_sub(1)
     } else {
-        end_s
-            .trim()
-            .parse::<u64>()
-            .ok()?
-            .min(file_len.saturating_sub(1))
+        end_t.parse::<u64>().ok()?.min(file_len.saturating_sub(1))
     };
     if start <= end && start < file_len {
         Some((start, end))
@@ -575,7 +594,9 @@ fn stream_file_response(
     let mut remaining = send_len;
     let mut buf = [0u8; 65_536];
     while remaining > 0 {
-        let to_read = (remaining as usize).min(buf.len());
+        let to_read = usize::try_from(remaining)
+            .unwrap_or(buf.len())
+            .min(buf.len());
         let Some(slice) = buf.get_mut(..to_read) else {
             break;
         };
@@ -589,6 +610,7 @@ fn stream_file_response(
                 }
                 remaining = remaining.saturating_sub(n as u64);
             }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
@@ -843,9 +865,18 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
                 ))
             })?
     } else if http_only {
+        let advertised_ip = if bind_addr == "0.0.0.0" {
+            detect_lan_interfaces()
+                .into_iter()
+                .next()
+                .map(|i| i.ipv4)
+                .unwrap_or_else(|| "127.0.0.1".to_string())
+        } else {
+            bind_addr.clone()
+        };
         LanInterface {
             name: "lo".to_string(),
-            ipv4: bind_addr.clone(),
+            ipv4: advertised_ip,
             prefix_len: 8,
             is_wireless: false,
         }
@@ -1088,6 +1119,12 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
             }
         }
     }
+    for _ in 0..20 {
+        if active_workers.load(Ordering::Relaxed) == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
     Ok(())
 }
 
@@ -1226,5 +1263,73 @@ mod tests {
         let too_big = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(9000));
         let mut r3 = BufReader::new(too_big.as_bytes());
         assert!(read_bounded_http_request(&mut r3).is_err());
+    }
+
+    #[test]
+    fn http_range_rfc9110_500k_fuzz_matrix() {
+        assert_eq!(parse_http_range("BYTES=0-9", 100), Some((0, 9)));
+        assert_eq!(parse_http_range("bytes=-16", 100), Some((84, 99)));
+        assert_eq!(parse_http_range("bytes=-500", 100), Some((0, 99)));
+        assert_eq!(parse_http_range("bytes=-0", 100), None);
+        assert_eq!(parse_http_range("bytes=0-1,2-3", 100), None);
+        assert_eq!(parse_http_range("items=0-5", 100), None);
+        assert_eq!(parse_http_range("bytes=0-10", 0), None);
+
+        let mut rng: u64 = 0x5EED_CAFE_1234_5678;
+        let mut buf = String::with_capacity(64);
+        for i in 0usize..500_000usize {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let file_len = (rng % 4096).saturating_add(1);
+            buf.clear();
+            match i & 7 {
+                0 => {
+                    let s = rng % (file_len + 100);
+                    let e = s + (rng % 64);
+                    use std::fmt::Write;
+                    let _ = write!(&mut buf, "bytes={s}-{e}");
+                    let res = parse_http_range(&buf, file_len);
+                    if s < file_len {
+                        assert_eq!(res, Some((s, e.min(file_len - 1))));
+                    } else {
+                        assert_eq!(res, None);
+                    }
+                }
+                1 => {
+                    let suf = (rng % (file_len + 50)).saturating_add(1);
+                    use std::fmt::Write;
+                    let _ = write!(&mut buf, "BYTES=-{suf}");
+                    assert_eq!(
+                        parse_http_range(&buf, file_len),
+                        Some((file_len.saturating_sub(suf), file_len - 1))
+                    );
+                }
+                2 => {
+                    let s = rng % file_len;
+                    use std::fmt::Write;
+                    let _ = write!(&mut buf, "Bytes={s}-");
+                    assert_eq!(parse_http_range(&buf, file_len), Some((s, file_len - 1)));
+                }
+                3 => {
+                    assert_eq!(parse_http_range("bytes=0-1, 2-3", file_len), None);
+                }
+                4 => {
+                    assert_eq!(parse_http_range("bytes=-0", file_len), None);
+                }
+                5 => {
+                    assert_eq!(parse_http_range("bytes=50-10", file_len), None);
+                }
+                6 => {
+                    assert_eq!(
+                        parse_http_range("bytes=18446744073709551615-", file_len),
+                        None
+                    );
+                }
+                _ => {
+                    assert_eq!(parse_http_range("bytes=0-0", 0), None);
+                }
+            }
+        }
     }
 }

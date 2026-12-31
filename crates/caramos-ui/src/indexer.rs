@@ -9,19 +9,17 @@
 //! - Kèm bộ nhớ đệm danh sách ứng dụng Debian chính (lọc bỏ thư viện/dependency) cho App Center.
 //! - Trên Live ISO tự thoát sớm để không tốn RAM `tmpfs` (chỉ chạy nền trên máy đã cài đặt).
 
-use crate::{atomic_write_bytes, theme_apply, CaramUiError};
+use crate::{atomic_write_bytes_with_mode, theme_apply, CaramUiError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
-
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 pub const INDEX_SCHEMA_VERSION: u32 = 1;
 pub const MAX_INDEXED_FILES: usize = 5_000;
@@ -162,11 +160,12 @@ pub fn fold_vi_ascii(input: &str) -> String {
 
 pub fn strip_xml_tags_and_entities(raw: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_chars));
+    let mut char_count: usize = 0;
     let mut in_tag = false;
     let mut last_space = true;
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if out.chars().count() >= max_chars {
+        if char_count >= max_chars {
             break;
         }
         match ch {
@@ -174,6 +173,7 @@ pub fn strip_xml_tags_and_entities(raw: &str, max_chars: usize) -> String {
                 in_tag = true;
                 if !last_space {
                     out.push(' ');
+                    char_count += 1;
                     last_space = true;
                 }
             }
@@ -182,39 +182,101 @@ pub fn strip_xml_tags_and_entities(raw: &str, max_chars: usize) -> String {
             }
             '&' if !in_tag => {
                 let mut ent = String::new();
-                for nxt in chars.by_ref() {
-                    if nxt == ';' || ent.len() >= 10 {
+                let mut closed = false;
+                let mut broke_on_lt = false;
+                while let Some(&nxt) = chars.peek() {
+                    if nxt == ';' {
+                        let _ = chars.next();
+                        closed = true;
                         break;
                     }
-                    ent.push(nxt);
+                    if nxt == '<' {
+                        broke_on_lt = true;
+                        break;
+                    }
+                    if nxt == '&' || nxt.is_whitespace() || ent.len() >= 10 {
+                        break;
+                    }
+                    if let Some(c) = chars.next() {
+                        ent.push(c);
+                    }
                 }
-                let decoded = match ent.as_str() {
-                    "amp" => '&',
-                    "lt" => '<',
-                    "gt" => '>',
-                    "quot" => '"',
-                    "apos" => '\'',
-                    "nbsp" => ' ',
-                    _ => ' ',
-                };
-                if decoded.is_whitespace() {
-                    if !last_space {
+                if closed {
+                    let decoded = match ent.as_str() {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        "nbsp" => Some(' '),
+                        s if s.starts_with("#x") || s.starts_with("#X") => s
+                            .get(2..)
+                            .and_then(|h| u32::from_str_radix(h, 16).ok())
+                            .and_then(char::from_u32),
+                        s if s.starts_with('#') => s
+                            .get(1..)
+                            .and_then(|d| d.parse::<u32>().ok())
+                            .and_then(char::from_u32),
+                        _ => None,
+                    };
+                    if let Some(dch) = decoded {
+                        if dch.is_whitespace() || dch.is_control() {
+                            if !last_space {
+                                out.push(' ');
+                                char_count += 1;
+                                last_space = true;
+                            }
+                        } else {
+                            out.push(dch);
+                            char_count += 1;
+                            last_space = false;
+                        }
+                    } else if !last_space {
                         out.push(' ');
+                        char_count += 1;
                         last_space = true;
                     }
                 } else {
-                    out.push(decoded);
+                    out.push('&');
+                    char_count += 1;
                     last_space = false;
+                    for ec in ent.chars() {
+                        if char_count >= max_chars {
+                            break;
+                        }
+                        if ec.is_whitespace() || ec.is_control() {
+                            if !last_space {
+                                out.push(' ');
+                                char_count += 1;
+                                last_space = true;
+                            }
+                        } else {
+                            out.push(ec);
+                            char_count += 1;
+                            last_space = false;
+                        }
+                    }
+                    if broke_on_lt {
+                        let _ = chars.next();
+                        in_tag = true;
+                        if !last_space && char_count < max_chars {
+                            out.push(' ');
+                            char_count += 1;
+                            last_space = true;
+                        }
+                    }
                 }
             }
             c if !in_tag => {
                 if c.is_whitespace() || c.is_control() {
                     if !last_space {
                         out.push(' ');
+                        char_count += 1;
                         last_space = true;
                     }
                 } else {
                     out.push(c);
+                    char_count += 1;
                     last_space = false;
                 }
             }
@@ -226,18 +288,21 @@ pub fn strip_xml_tags_and_entities(raw: &str, max_chars: usize) -> String {
 
 fn compact_snippet(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
+    let mut char_count: usize = 0;
     let mut last_space = true;
     for ch in raw.chars() {
-        if out.chars().count() >= max_chars {
+        if char_count >= max_chars {
             break;
         }
         if ch.is_whitespace() || ch.is_control() {
             if !last_space {
                 out.push(' ');
+                char_count += 1;
                 last_space = true;
             }
         } else {
             out.push(ch);
+            char_count += 1;
             last_space = false;
         }
     }
@@ -247,28 +312,39 @@ fn compact_snippet(raw: &str, max_chars: usize) -> String {
 fn extract_zip_xml(path: &Path, inner_paths: &[&str]) -> String {
     let path_s = path.to_string_lossy().to_string();
     let mut buf = String::new();
+    let mut buf_chars: usize = 0;
+    let byte_cap = MAX_EXTRACTED_CHARS.saturating_mul(8) as u64;
     for inner in inner_paths {
-        if buf.chars().count() >= MAX_EXTRACTED_CHARS {
+        if buf_chars >= MAX_EXTRACTED_CHARS {
             break;
         }
-        let Ok(out) = Command::new("unzip")
+        let Ok(mut child) = Command::new("unzip")
             .args(["-p", "--", &path_s, inner])
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
         else {
             break;
         };
-        if !out.status.success() || out.stdout.is_empty() {
+        let mut raw_bytes = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let _ = stdout.take(byte_cap).read_to_end(&mut raw_bytes);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        if raw_bytes.is_empty() {
             continue;
         }
-        let slice_len = out.stdout.len().min(MAX_EXTRACTED_CHARS.saturating_mul(8));
-        let xml = String::from_utf8_lossy(out.stdout.get(..slice_len).unwrap_or(&out.stdout));
-        let clean = strip_xml_tags_and_entities(&xml, MAX_EXTRACTED_CHARS);
+        let xml = String::from_utf8_lossy(&raw_bytes);
+        let remaining = MAX_EXTRACTED_CHARS.saturating_sub(buf_chars);
+        let clean = strip_xml_tags_and_entities(&xml, remaining);
         if !clean.is_empty() {
             if !buf.is_empty() {
                 buf.push(' ');
+                buf_chars += 1;
             }
+            buf_chars = buf_chars.saturating_add(clean.chars().count());
             buf.push_str(&clean);
         }
     }
@@ -511,6 +587,11 @@ fn collect_apt_main_apps() -> Vec<IndexedAptApp> {
 }
 
 fn load_existing_db(path: &Path) -> Option<UserIndexDb> {
+    const MAX_DB_BYTES: u64 = 32 * 1024 * 1024;
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_DB_BYTES {
+        return None;
+    }
     let raw = fs::read_to_string(path).ok()?;
     let db: UserIndexDb = serde_json::from_str(&raw).ok()?;
     (db.schema_version == INDEX_SCHEMA_VERSION).then_some(db)
@@ -519,11 +600,7 @@ fn load_existing_db(path: &Path) -> Option<UserIndexDb> {
 fn save_db_private(path: &Path, db: &UserIndexDb) -> Result<(), CaramUiError> {
     let json = serde_json::to_vec(db)
         .map_err(|e| CaramUiError::SystemCommand(format!("Mã hóa chỉ mục lỗi: {}", e)))?;
-    atomic_write_bytes(path, &json)?;
-    #[cfg(unix)]
-    {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    atomic_write_bytes_with_mode(path, &json, 0o600)?;
     Ok(())
 }
 
@@ -667,10 +744,11 @@ pub fn search_db(db: &UserIndexDb, query: &str, limit: usize) -> SearchResponse 
     let tokens: Vec<&str> = folded_q.split_whitespace().collect();
     let mut doc_hits: Vec<(u8, &IndexedDoc)> = Vec::new();
     for doc in &db.docs {
+        let folded_path = fold_vi_ascii(&doc.path);
         let all_match = tokens.iter().all(|tok| {
             doc.folded_name.contains(tok)
                 || doc.folded_snippet.contains(tok)
-                || doc.path.to_ascii_lowercase().contains(tok)
+                || folded_path.contains(tok)
         });
         if !all_match {
             continue;
@@ -681,7 +759,7 @@ pub fn search_db(db: &UserIndexDb, query: &str, limit: usize) -> SearchResponse 
             1
         } else if doc.folded_name.contains(&folded_q) {
             2
-        } else if doc.path.to_ascii_lowercase().contains(&folded_q) {
+        } else if folded_path.contains(&folded_q) {
             3
         } else {
             4
@@ -799,5 +877,73 @@ mod tests {
             "foo-bar",
             "transitional package for bar"
         ));
+    }
+
+    #[test]
+    fn xml_entities_vietnamese_path_and_linear_perf_600k_matrix() {
+        assert_eq!(
+            strip_xml_tags_and_entities(
+                "<w:t>Điều&#160;1 &#x2013; R&amp;D &amp; hơn nữa</w:t>",
+                200
+            ),
+            "Điều 1 – R&D & hơn nữa"
+        );
+        // Unclosed '&' must not swallow following letters
+        assert_eq!(
+            strip_xml_tags_and_entities("AT&T<w:t>ok</w:t>", 200),
+            "AT&T ok"
+        );
+
+        // Linear-time sanity check on 128 KiB XML (would crawl if O(N^2))
+        let big_xml = "<w:t>Xin chào Việt Nam</w:t>".repeat(4_800);
+        let cleaned = strip_xml_tags_and_entities(&big_xml, MAX_EXTRACTED_CHARS);
+        assert!(cleaned.chars().count() <= MAX_EXTRACTED_CHARS);
+        assert!(cleaned.starts_with("Xin chào Việt Nam"));
+
+        // Vietnamese path matching via fold_vi_ascii
+        let db = UserIndexDb {
+            schema_version: INDEX_SCHEMA_VERSION,
+            updated_unix: 1,
+            docs: vec![IndexedDoc {
+                path: "/home/user/Tài liệu/Ke-hoach/note.txt".to_string(),
+                name: "note.txt".to_string(),
+                ext: "txt".to_string(),
+                size_bytes: 12,
+                mtime_secs: 1,
+                folded_name: fold_vi_ascii("note.txt"),
+                folded_snippet: fold_vi_ascii("noi dung"),
+                snippet: "noi dung".to_string(),
+            }],
+            apt_apps: Vec::new(),
+        };
+        assert_eq!(search_db(&db, "tai lieu", 5).docs.len(), 1);
+
+        let inputs: &[(&str, &str)] = &[
+            ("Công văn hành chính NĐ30", "cong van hanh chinh nd30"),
+            ("Tài liệu học tập lớp 12", "tai lieu hoc tap lop 12"),
+            ("Đường lên đỉnh Ô Ly", "duong len dinh o ly"),
+            ("Hóa học & Vật lý", "hoa hoc & vat ly"),
+        ];
+        for i in 0usize..600_000usize {
+            match i & 3 {
+                0 => {
+                    if let Some(&(src, exp)) = inputs.get(i % inputs.len()) {
+                        assert_eq!(fold_vi_ascii(src), exp);
+                    }
+                }
+                1 => {
+                    let out = strip_xml_tags_and_entities("<t>A&#160;B&#x26;C</t>", 32);
+                    assert_eq!(out, "A B&C");
+                }
+                2 => {
+                    let out = strip_xml_tags_and_entities("AT&T<t>ok</t>", 32);
+                    assert_eq!(out, "AT&T ok");
+                }
+                _ => {
+                    let out = compact_snippet("  xin\tchào\n  CaramOS  ", 32);
+                    assert_eq!(out, "xin chào CaramOS");
+                }
+            }
+        }
     }
 }

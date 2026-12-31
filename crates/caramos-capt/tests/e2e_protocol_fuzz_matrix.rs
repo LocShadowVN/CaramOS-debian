@@ -14,6 +14,9 @@ use caramos_capt::device_id::{
     match_ppd_for_device_id, parse_ieee1284_id, parse_ppd_record, MatchStatus,
 };
 use caramos_capt::hiscoa::{decode_hiscoa_page, HiscoaParams};
+use caramos_capt::upstream::{diff_states, next_upstream_version, RefState};
+use caramos_capt::usbip::VirtualUsbDevice;
+use std::collections::BTreeMap;
 
 fn xorshift64(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -312,5 +315,98 @@ fn capt_high_volume_250k_protocol_and_hiscoa_matrix() -> Result<(), String> {
     if total != 250_000 {
         return Err(format!("Cần đúng 250.000 ca CAPT, nhận {total}"));
     }
+    Ok(())
+}
+
+#[test]
+fn capt_hidden_bugs_overflow_utf16_upstream_cmd_500k_matrix() -> Result<(), String> {
+    // 1. begin_page u16 overflow guard (100k cases)
+    let mut st = CaptState::new(CaptConfig::default());
+    let mut payload = [0u8; 34];
+    for i in 0usize..100_000usize {
+        let ls = (8192u16).wrapping_add((i % 57_344) as u16);
+        let bytes = ls.to_le_bytes();
+        payload[26] = bytes[0];
+        payload[27] = bytes[1];
+        let pkt = encode_packet(0xD0A0, &payload);
+        st.feed(&pkt);
+    }
+
+    // 2. decode_hiscoa_page empty-input usize::MAX / > MAX_LINE_SIZE (150k cases)
+    let params = HiscoaParams::from_bytes(&[1, 1, 0, 0, 0, 0, 1, 0]).map_err(|e| format!("{e}"))?;
+    let bad_sizes = [8193usize, 16_384, 65_536, usize::MAX / 4, usize::MAX];
+    for i in 0usize..150_000usize {
+        let ls = bad_sizes[i % bad_sizes.len()];
+        if decode_hiscoa_page(&[], ls, params, None).is_ok() {
+            return Err(format!("decode_hiscoa_page phải từ chối line_size={ls}"));
+        }
+    }
+
+    // 3. VirtualUsbDevice UTF-16LE descriptor even bLength & valid length (100k cases)
+    let long_model = "LBP-2900-TiếngViệt-".repeat(12);
+    let cfg = CaptConfig {
+        model: long_model,
+        ..CaptConfig::default()
+    };
+    let dev = VirtualUsbDevice::new(cfg);
+    for i in 0usize..100_000usize {
+        let idx = ((i % 3) + 1) as u8;
+        let desc = dev
+            .descriptor(3, idx)
+            .ok_or_else(|| format!("missing string descriptor {idx}"))?;
+        if desc.len() < 2 || desc[0] as usize != desc.len() || (desc[0] & 1) != 0 {
+            return Err(format!(
+                "Invalid UTF-16LE bLength={} len={}",
+                desc[0],
+                desc.len()
+            ));
+        }
+    }
+
+    // 4. next_upstream_version, non-ASCII diff_states, comma-separated IEEE 1284 CMD (150k cases)
+    let mut before = RefState::new();
+    before.insert(
+        ("k".to_string(), "refs/heads/main".to_string()),
+        "cập_nhật_cũ_12345".to_string(),
+    );
+    let mut after = RefState::new();
+    after.insert(
+        ("k".to_string(), "refs/heads/main".to_string()),
+        "cập_nhật_mới_67890".to_string(),
+    );
+    let mut watched = BTreeMap::new();
+    watched.insert(
+        "k".to_string(),
+        "https://github.com/OpenPrinting/captdriver.git".to_string(),
+    );
+    let ppd = parse_ppd_record(
+        "canon-lbp2900.ppd",
+        "*1284DeviceID: \"MFG:Canon;MDL:LBP2900;CMD:CAPT;\"\n",
+    );
+    let records = vec![ppd];
+
+    for i in 0usize..150_000usize {
+        match i % 3 {
+            0 => {
+                let v = next_upstream_version("0.1.4+git20250101.abcdef1", "20261231", "1234567");
+                if v != "0.1.4+git20261231.1234567" {
+                    return Err(format!("Stacked +git suffix: {v}"));
+                }
+            }
+            1 => {
+                let lines = diff_states(&before, &after, &watched);
+                if lines.len() != 1 {
+                    return Err("diff_states non-ASCII failed".to_string());
+                }
+            }
+            _ => {
+                let m = match_ppd_for_device_id(&records, "MFG:Canon;MDL:LBP2900;CMD:CAPT,PJL;");
+                if !matches!(m.status, MatchStatus::Exact) {
+                    return Err(format!("CMD:CAPT,PJL should be Exact, got {:?}", m.status));
+                }
+            }
+        }
+    }
+
     Ok(())
 }

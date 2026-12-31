@@ -116,15 +116,20 @@ fn read_len(bs: &mut BitReader) -> Result<usize, HiscoaError> {
     Ok(((1usize << (nb + 1)) - 1).saturating_sub(bs.bits(nb)?))
 }
 
+const MAX_LINE_SIZE: usize = 8192;
+const MAX_BAND_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+
 fn decode_band(
     bs: &mut BitReader,
     line_size: usize,
     params: HiscoaParams,
 ) -> Result<(Vec<u8>, usize), HiscoaError> {
-    const MAX_LINE_SIZE: usize = 8192;
-    const MAX_BAND_BYTES: usize = 64 * 1024 * 1024;
     if line_size > MAX_LINE_SIZE {
-        return Err(HiscoaError::InvalidDistance(0, line_size as i32));
+        return Err(HiscoaError::InvalidDistance(
+            0,
+            line_size.min(i32::MAX as usize) as i32,
+        ));
     }
     let ls = line_size as i32;
     let mut origin = [
@@ -152,12 +157,18 @@ fn decode_band(
             if idx >= stash.len() {
                 return Err(HiscoaError::InvalidStashIndex(idx));
             }
+            if out.len() >= MAX_BAND_BYTES {
+                return Err(HiscoaError::InvalidDistance(k, 0));
+            }
             let b = stash.remove(idx);
             stash.insert(0, b);
             out.push(b);
             continue;
         }
         if k == 2 && bs.bit()? == 1 {
+            if out.len() >= MAX_BAND_BYTES {
+                return Err(HiscoaError::InvalidDistance(k, 0));
+            }
             let b = bs.bits(8)? as u8;
             stash.insert(0, b);
             stash.truncate(16);
@@ -166,6 +177,9 @@ fn decode_band(
         }
         if k == 6 {
             if bs.bit()? == 1 {
+                if out.len() >= MAX_BAND_BYTES {
+                    return Err(HiscoaError::InvalidDistance(k, 0));
+                }
                 stash.insert(0, 0);
                 stash.truncate(16);
                 out.push(0);
@@ -232,12 +246,21 @@ pub fn decode_hiscoa_page(
     if line_size == 0 {
         return Err(HiscoaError::ZeroLineSize);
     }
+    if line_size > MAX_LINE_SIZE {
+        return Err(HiscoaError::InvalidDistance(
+            0,
+            line_size.min(i32::MAX as usize) as i32,
+        ));
+    }
     let mut bs = BitReader::new(raw);
     let mut raster = Vec::new();
     let mut bands = 0usize;
     let mut last_flag = None;
     while bs.pos < bs.bit_len && last_flag != Some(1) {
         let (band, flag) = decode_band(&mut bs, line_size, params)?;
+        if raster.len().saturating_add(band.len()) > MAX_PAGE_BYTES {
+            return Err(HiscoaError::InvalidDistance(0, line_size as i32));
+        }
         raster.extend_from_slice(&band);
         bands += 1;
         last_flag = Some(flag);
@@ -281,8 +304,12 @@ pub fn render_saved_page(base: &Path) -> Result<DecodeSummary, HiscoaError> {
     let params = HiscoaParams::from_bytes(&hdr_bytes)?;
     let decoded = decode_hiscoa_page(&raw, meta.line_size, params, meta.lines)?;
 
-    let w = decoded.summary.width as u32;
-    let h = decoded.summary.height as u32;
+    let w = u32::try_from(decoded.summary.width).map_err(|_| {
+        HiscoaError::InvalidDistance(0, decoded.line_size.min(i32::MAX as usize) as i32)
+    })?;
+    let h = u32::try_from(decoded.summary.height).map_err(|_| {
+        HiscoaError::InvalidDistance(0, decoded.line_size.min(i32::MAX as usize) as i32)
+    })?;
     if w > 0 && h > 0 {
         let mut full = GrayImage::new(w, h);
         for y in 0..decoded.summary.height {

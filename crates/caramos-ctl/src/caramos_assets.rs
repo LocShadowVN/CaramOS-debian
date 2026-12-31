@@ -1,5 +1,6 @@
 use crate::{
-    atomic_write_file, atomic_write_file_mode, copy_directory_tree_overlay, CaramCtlError, Edition,
+    atomic_write_file, atomic_write_file_mode, copy_directory_tree_overlay, Bootloader,
+    CaramCtlError, Edition,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -96,6 +97,7 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
     let mut has_plural = false;
     let mut cur_str = String::new();
     let mut saw_id = false;
+    let mut saw_str = false;
     let mut field = Field::None;
     let mut fuzzy = false;
 
@@ -145,17 +147,11 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
                 &mut fuzzy,
             );
             field = Field::None;
-            continue;
-        }
-        if line.starts_with("#,") && line.contains("fuzzy") {
-            fuzzy = true;
+            saw_str = false;
             continue;
         }
         if line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("msgctxt ") {
-            if field == Field::MsgStr {
+            if saw_str {
                 flush(
                     &mut map,
                     &mut cur_ctx,
@@ -167,12 +163,34 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
                     &mut saw_id,
                     &mut fuzzy,
                 );
+                field = Field::None;
+                saw_str = false;
+            }
+            if line.starts_with("#,") && line.contains("fuzzy") {
+                fuzzy = true;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgctxt ") {
+            if saw_str || field == Field::MsgStr {
+                flush(
+                    &mut map,
+                    &mut cur_ctx,
+                    &mut has_ctx,
+                    &mut cur_id,
+                    &mut cur_plural,
+                    &mut has_plural,
+                    &mut cur_str,
+                    &mut saw_id,
+                    &mut fuzzy,
+                );
+                saw_str = false;
             }
             cur_ctx = unquote_po_string(rest).unwrap_or_default();
             has_ctx = true;
             field = Field::MsgCtxt;
         } else if let Some(rest) = line.strip_prefix("msgid ") {
-            if field == Field::MsgStr {
+            if saw_str || field == Field::MsgStr {
                 flush(
                     &mut map,
                     &mut cur_ctx,
@@ -184,6 +202,7 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
                     &mut saw_id,
                     &mut fuzzy,
                 );
+                saw_str = false;
             }
             cur_id = unquote_po_string(rest).unwrap_or_default();
             saw_id = true;
@@ -194,11 +213,14 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
             field = Field::MsgIdPlural;
         } else if let Some(rest) = line.strip_prefix("msgstr ") {
             cur_str = unquote_po_string(rest).unwrap_or_default();
+            saw_str = true;
             field = Field::MsgStr;
         } else if let Some(rest) = line.strip_prefix("msgstr[0] ") {
             cur_str = unquote_po_string(rest).unwrap_or_default();
+            saw_str = true;
             field = Field::MsgStr;
         } else if line.starts_with("msgstr[") {
+            saw_str = true;
             field = Field::None;
         } else if line.starts_with('"') {
             if let Some(piece) = unquote_po_string(line) {
@@ -292,9 +314,10 @@ pub(crate) fn render_localized_nemo_action(
                 out.push_str(val_t);
                 out.push('\n');
                 if let Some(vi_val) = vi_map.get(val_t) {
+                    let safe_vi = vi_val.replace('\r', "").replace('\n', "\\n");
                     out.push_str(key_t);
                     out.push_str("[vi]=");
-                    out.push_str(vi_val);
+                    out.push_str(&safe_vi);
                     out.push('\n');
                 }
                 continue;
@@ -470,7 +493,8 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
     if !updated.contains("shellprocess@caramos") {
         let mut out_lines = Vec::new();
         for line in updated.lines() {
-            if line.trim() == "- umount" {
+            let code_part = line.split('#').next().unwrap_or("").trim();
+            if code_part == "- umount" {
                 let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
                 out_lines.push(format!("{}- shellprocess@caramos", indent));
             }
@@ -482,7 +506,7 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
     if !updated.contains("shellprocess-caramos.conf") {
         let lines: Vec<&str> = updated.lines().collect();
         if let Some(inst_idx) = lines.iter().position(|l| {
-            let t = l.trim();
+            let t = l.split('#').next().unwrap_or("").trim();
             t == "instances:" || t == "instances: []"
         }) {
             let mut item_indent = String::new();
@@ -530,6 +554,7 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
 fn configure_calamares_and_desktop(
     rootfs: &Path,
     edition: Edition,
+    bootloader: Bootloader,
     version: &str,
 ) -> Result<(), CaramCtlError> {
     for rel in [
@@ -567,18 +592,39 @@ unpack:
         unpackfs_conf.as_bytes(),
     )?;
 
-    // Cấu hình bootloader.conf chuẩn Debian Secure Boot (efiBootloaderId: debian khớp shim-signed) + cài ngoại tuyến
-    let bootloader_conf = r##"---
+    // Cấu hình bootloader.conf chuẩn Calamares 3.3 (bắt buộc có `efiBootLoader` để tránh UnboundLocalError
+    // trên Legacy BIOS và tránh bỏ qua grub-install trên UEFI; đặt "none" khi dùng Limine).
+    let bootloader_conf = match bootloader {
+        Bootloader::Grub => {
+            r##"---
+efiBootLoader: "grub"
 efiBootloaderId: "debian"
 kernelSearchPath: "/usr/lib/modules"
-kernelName: "vmlinuz"
+kernelPattern: "^vmlinuz.*"
 grubInstall: "grub-install"
 grubMkconfig: "grub-mkconfig"
 grubCfg: "/boot/grub/grub.cfg"
 grubProbe: "grub-probe"
 efiBootMgr: "efibootmgr"
 installEFIFallback: true
-"##;
+installHybridGRUB: false
+"##
+        }
+        Bootloader::Limine => {
+            r##"---
+efiBootLoader: "none"
+kernelSearchPath: "/usr/lib/modules"
+kernelPattern: "^vmlinuz.*"
+grubInstall: "grub-install"
+grubMkconfig: "grub-mkconfig"
+grubCfg: "/boot/grub/grub.cfg"
+grubProbe: "grub-probe"
+efiBootMgr: "efibootmgr"
+installEFIFallback: false
+installHybridGRUB: false
+"##
+        }
+    };
     atomic_write_file(
         &rootfs.join("etc/calamares/modules/bootloader.conf"),
         bootloader_conf.as_bytes(),
@@ -643,6 +689,7 @@ enableLuksAutomatedPartitioning: true
     )?;
 
     let finished_conf = r##"---
+restartNowMode: user-checked
 restartNowEnabled: true
 restartNowChecked: true
 restartNowCommand: "systemctl -i reboot"
@@ -783,6 +830,7 @@ userShell: /bin/bash
 pub fn install_caramos_desktop_assets<W: Write>(
     rootfs: &Path,
     edition: Edition,
+    bootloader: Bootloader,
     version: &str,
     writer: &mut W,
 ) -> Result<(), CaramCtlError> {
@@ -977,7 +1025,7 @@ pub fn install_caramos_desktop_assets<W: Write>(
         }
     }
 
-    configure_calamares_and_desktop(rootfs, edition, version)?;
+    configure_calamares_and_desktop(rootfs, edition, bootloader, version)?;
 
     let _ = fs::remove_dir_all(&work_tmp);
     Ok(())
@@ -1064,7 +1112,31 @@ msgstr[0] "%d mục"
     #[test]
     fn configure_calamares_disables_keyboard_guess_layout_and_keeps_sudo() {
         let dir = tempfile::tempdir().unwrap();
-        configure_calamares_and_desktop(dir.path(), Edition::Desktop, "0.1.0").unwrap();
+        configure_calamares_and_desktop(dir.path(), Edition::Desktop, Bootloader::Grub, "0.1.0")
+            .unwrap();
+        let bl =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/bootloader.conf")).unwrap();
+        assert!(bl.contains("efiBootLoader: \"grub\""));
+        assert!(bl.contains("efiBootloaderId: \"debian\""));
+        assert!(bl.contains("installHybridGRUB: false"));
+        assert!(bl.contains("kernelPattern: \"^vmlinuz.*\""));
+
+        let limine_dir = tempfile::tempdir().unwrap();
+        configure_calamares_and_desktop(
+            limine_dir.path(),
+            Edition::Desktop,
+            Bootloader::Limine,
+            "0.1.0",
+        )
+        .unwrap();
+        let bl_limine = fs::read_to_string(
+            limine_dir
+                .path()
+                .join("etc/calamares/modules/bootloader.conf"),
+        )
+        .unwrap();
+        assert!(bl_limine.contains("efiBootLoader: \"none\""));
+
         let kbd =
             fs::read_to_string(dir.path().join("etc/calamares/modules/keyboard.conf")).unwrap();
         assert!(kbd.contains("guessLayout: false"));
@@ -1089,5 +1161,55 @@ msgstr[0] "%d mục"
         let fin =
             fs::read_to_string(dir.path().join("etc/calamares/modules/finished.conf")).unwrap();
         assert!(fin.contains("restartNowEnabled: true"));
+        assert!(fin.contains("restartNowMode: user-checked"));
+    }
+
+    #[test]
+    fn po_fuzzy_plural_nemo_escape_and_calamares_comments_500k_matrix() {
+        let mut ok_cases = 0usize;
+        for i in 0usize..250_000usize {
+            let suffix = match i & 7 {
+                0 => "",
+                1 => " # comment",
+                2 => "   # trailing",
+                3 => "\t# tab",
+                4 => " # custom instance",
+                5 => "",
+                6 => " # final",
+                _ => "   ",
+            };
+            let tpl = if i & 1 == 0 {
+                format!("---\nsequence:\n- exec:\n  - bootloader\n  - umount{suffix}\nbranding: debian\n")
+            } else {
+                format!("---\ninstances: []{suffix}\nsequence:\n- exec:\n  - umount{suffix}\nbranding: auto\n")
+            };
+            let patched = patch_calamares_settings_conf(&tpl);
+            assert!(patched.contains("branding: caramos"));
+            assert!(patched.contains("shellprocess@caramos"));
+            assert!(patched.contains("shellprocess-caramos.conf"));
+            assert_eq!(patched.matches("instances:").count(), 1);
+            ok_cases += 1;
+        }
+        assert_eq!(ok_cases, 250_000);
+
+        let po_tight = "msgid \"First\"\nmsgstr \"Dau\"\n#, fuzzy\nmsgid \"Second\"\nmsgstr \"Sai\"\nmsgid \"Cat\"\nmsgid_plural \"Cats\"\nmsgstr[0] \"Meo\"\nmsgstr[1] \"Nhieu meo\"\nmsgid \"Third\"\nmsgstr \"Ba\\nDong2\"\n";
+        let map = parse_po_translations(po_tight);
+        assert_eq!(map.get("First").map(String::as_str), Some("Dau"));
+        assert!(!map.contains_key("Second"));
+        assert_eq!(map.get("Cat\0Cats").map(String::as_str), Some("Meo"));
+        assert_eq!(map.get("Third").map(String::as_str), Some("Ba\nDong2"));
+
+        let mut po_cases = 0usize;
+        let tpl_base = "[Nemo Action]\nActive=true\n_Name=Third\nExec=echo\n";
+        let mut small_map = HashMap::new();
+        for i in 0usize..250_000usize {
+            let nl = if i & 1 == 0 { "\n" } else { "\r\n" };
+            small_map.insert("Third".to_string(), format!("A{nl}B"));
+            let rendered = render_localized_nemo_action(tpl_base, &small_map);
+            assert!(rendered.contains("Name[vi]=A\\nB\n"));
+            assert!(!rendered.contains("Name[vi]=A\nB"));
+            po_cases += 1;
+        }
+        assert_eq!(po_cases, 250_000);
     }
 }

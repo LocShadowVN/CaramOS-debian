@@ -1453,6 +1453,7 @@ pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
 
 /// Suy ra thiết bị đĩa cha từ phân vùng gốc (hỗ trợ cả hậu tố Btrfs subvolume `[/@]`,
 /// ví dụ `/dev/nvme0n1p2[/@]` -> `/dev/nvme0n1`, `/dev/vda2` -> `/dev/vda`).
+/// Trả về `None` cho đường dẫn ảo/symlink chứa dấu `/` phụ như `/dev/mapper/luks-...` hoặc `/dev/disk/by-uuid/...`.
 pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
     let trimmed = partition
         .trim()
@@ -1460,11 +1461,16 @@ pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
         .map(|(head, _)| head)
         .unwrap_or_else(|| partition.trim())
         .trim();
-    if !trimmed.starts_with("/dev/") {
+    let dev = trimmed.strip_prefix("/dev/")?;
+    if dev.is_empty() || dev.contains('/') {
         return None;
     }
-    let dev = trimmed.strip_prefix("/dev/")?;
-    if dev.starts_with("nvme") || dev.starts_with("mmcblk") || dev.starts_with("loop") {
+    if dev.starts_with("nvme")
+        || dev.starts_with("mmcblk")
+        || dev.starts_with("loop")
+        || dev.starts_with("nbd")
+        || dev.starts_with("md")
+    {
         if let Some((base, part)) = dev.rsplit_once('p') {
             if !base.is_empty() && !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()) {
                 return Some(format!("/dev/{}", base));
@@ -1472,12 +1478,19 @@ pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
         }
         return Some(trimmed.to_string());
     }
-    let base = dev.trim_end_matches(|c: char| c.is_ascii_digit());
-    if base.is_empty() {
-        None
-    } else {
-        Some(format!("/dev/{}", base))
+    for prefix in ["xvd", "sd", "vd", "hd"] {
+        if let Some(rest) = dev.strip_prefix(prefix) {
+            let letters_end = rest
+                .find(|c: char| !c.is_ascii_lowercase())
+                .unwrap_or(rest.len());
+            let (letters, digits) = rest.split_at(letters_end);
+            if !letters.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(format!("/dev/{}{}", prefix, letters));
+            }
+            return None;
+        }
     }
+    None
 }
 
 fn detect_root_parent_disk() -> Option<String> {
@@ -1488,24 +1501,47 @@ fn detect_root_parent_disk() -> Option<String> {
         }
     }
     if let Some(src) = cmd_stdout("findmnt", &["-no", "SOURCE", "/"]) {
-        if let Some(disk) = derive_parent_disk(&src) {
-            return Some(disk);
-        }
         let clean_src = src.split_once('[').map(|(h, _)| h).unwrap_or(&src).trim();
         if clean_src.starts_with("/dev/") {
-            if let Some(pk) = cmd_stdout("lsblk", &["-no", "PKNAME", clean_src]) {
-                let first = pk.lines().next().map(str::trim).unwrap_or("");
-                if !first.is_empty() {
+            let mut cur = clean_src.to_string();
+            for _ in 0..6 {
+                let Some(info) = cmd_stdout("lsblk", &["-ndo", "PKNAME,TYPE", &cur]) else {
+                    break;
+                };
+                let Some(line) = info.lines().next().map(str::trim) else {
+                    break;
+                };
+                if line.is_empty() {
+                    break;
+                }
+                let mut cols = line.split_whitespace();
+                let first = cols.next().unwrap_or("");
+                let second = cols.next().unwrap_or("");
+                if first == "disk" && second.is_empty() {
+                    return Some(cur);
+                }
+                if second == "disk" {
                     return Some(format!("/dev/{}", first));
                 }
+                if first.is_empty() || second.is_empty() {
+                    break;
+                }
+                let next = format!("/dev/{}", first);
+                if next == cur {
+                    break;
+                }
+                cur = next;
             }
+        }
+        if let Some(disk) = derive_parent_disk(&src) {
+            return Some(disk);
         }
     }
     None
 }
 
 /// Cài đặt Bootloader hoàn toàn ngoại tuyến trong Calamares/Server Installer cho cả
-/// UEFI Secure Boot (`\EFI\debian` + `--removable`), Legacy BIOS (`i386-pc`) và Limine (`--bootloader limine`).
+/// UEFI Secure Boot (`\EFI\debian` + `--removable` + `--no-nvram --force`), Legacy BIOS (`i386-pc --force`) và Limine (`--bootloader limine`).
 pub fn run_install_bootloader() -> Result<(), CaramUiError> {
     let target_disk = detect_root_parent_disk();
     let bootloader = fs::read_to_string("/etc/caramos-bootloader")
@@ -1526,6 +1562,15 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
                 "--bootloader-id=debian",
                 "--recheck",
             ],
+        ) || run_quiet(
+            "grub-install",
+            &[
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--bootloader-id=debian",
+                "--no-nvram",
+                "--force",
+            ],
         );
         let removable_ok = run_quiet(
             "grub-install",
@@ -1534,6 +1579,16 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
                 "--efi-directory=/boot/efi",
                 "--bootloader-id=caramos",
                 "--removable",
+            ],
+        ) || run_quiet(
+            "grub-install",
+            &[
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--bootloader-id=caramos",
+                "--removable",
+                "--no-nvram",
+                "--force",
             ],
         );
         if !primary_ok && !removable_ok {
@@ -1544,7 +1599,7 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
     } else if let Some(ref disk) = target_disk {
         if !run_quiet(
             "grub-install",
-            &["--target=i386-pc", "--recheck", disk.as_str()],
+            &["--target=i386-pc", "--recheck", "--force", disk.as_str()],
         ) {
             return Err(CaramUiError::SystemCommand(format!(
                 "grub-install BIOS thất bại trên thiết bị '{}'",
@@ -3188,5 +3243,62 @@ mod tests {
         assert_eq!(hazards[1].device, "/dev/nvme0n1p3");
         assert_eq!(hazards[1].kind, "hibernation");
         assert!(parse_lsblk_windows_hazards("{invalid", |_| true).is_empty());
+    }
+
+    #[test]
+    fn derive_parent_disk_adversarial_300k_matrix() {
+        assert_eq!(derive_parent_disk("/dev/mapper/luks-123"), None);
+        assert_eq!(derive_parent_disk("/dev/disk/by-uuid/abc-def"), None);
+        assert_eq!(
+            derive_parent_disk("/dev/nbd0p1"),
+            Some("/dev/nbd0".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/md0p2"),
+            Some("/dev/md0".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/nvme0n1p3[/@]"),
+            Some("/dev/nvme0n1".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/xvda1"),
+            Some("/dev/xvda".to_string())
+        );
+        assert_eq!(derive_parent_disk("/dev/sda1bad"), None);
+
+        let valid: &[(&str, &str)] = &[
+            ("/dev/sda1", "/dev/sda"),
+            ("/dev/sdb12", "/dev/sdb"),
+            ("/dev/vda2", "/dev/vda"),
+            ("/dev/hda1", "/dev/hda"),
+            ("/dev/xvdb3", "/dev/xvdb"),
+            ("/dev/nvme0n1p1", "/dev/nvme0n1"),
+            ("/dev/nvme1n2p5[/@home]", "/dev/nvme1n2"),
+            ("/dev/mmcblk0p2", "/dev/mmcblk0"),
+            ("/dev/loop0p1", "/dev/loop0"),
+            ("/dev/nbd0p1", "/dev/nbd0"),
+            ("/dev/md127p1", "/dev/md127"),
+        ];
+        let invalid: &[&str] = &[
+            "",
+            "/dev/",
+            "/dev/mapper/cryptroot",
+            "/dev/mapper/vg0-root",
+            "/dev/disk/by-uuid/0000-1111",
+            "/dev/sda1foo",
+            "tmpfs",
+            "overlay",
+            "/dev/foo1",
+        ];
+        for i in 0usize..300_000usize {
+            if i & 1 == 0 {
+                let (input, expected) = valid[i % valid.len()];
+                assert_eq!(derive_parent_disk(input).as_deref(), Some(expected));
+            } else {
+                let input = invalid[i % invalid.len()];
+                assert_eq!(derive_parent_disk(input), None);
+            }
+        }
     }
 }

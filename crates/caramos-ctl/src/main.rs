@@ -445,7 +445,7 @@ fn collect_legacy_paths(repo_root: &Path) -> Vec<PathBuf> {
     let mut targets = Vec::new();
     for rel in KNOWN_LEGACY_RELPATHS {
         let full = repo_root.join(rel);
-        if full.exists() {
+        if fs::symlink_metadata(&full).is_ok() {
             targets.push(full);
         }
     }
@@ -487,12 +487,14 @@ fn run_prune(repo_root: &Path, execute: bool) -> Result<(), CaramCtlError> {
     for path in targets {
         println!("  - {}", path.display());
         if execute {
-            if path.is_dir() {
+            let meta = fs::symlink_metadata(&path).ok();
+            let is_real_dir = meta.as_ref().is_some_and(|m| m.file_type().is_dir());
+            if is_real_dir {
                 fs::remove_dir_all(&path).map_err(|e| CaramCtlError::Io {
                     context: format!("Xóa '{}'", path.display()),
                     source: e,
                 })?;
-            } else if path.exists() {
+            } else if meta.is_some() {
                 fs::remove_file(&path).map_err(|e| CaramCtlError::Io {
                     context: format!("Xóa '{}'", path.display()),
                     source: e,
@@ -859,6 +861,7 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
         "etc/calamares/branding/caramos/show.qml",
         "etc/calamares/branding/caramos/logo.png",
         "etc/calamares/branding/caramos/welcome.png",
+        "etc/calamares/modules/bootloader.conf",
         "etc/calamares/modules/welcome.conf",
         "etc/calamares/modules/locale.conf",
         "etc/calamares/modules/partition.conf",
@@ -872,6 +875,18 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
                 req
             )));
         }
+    }
+
+    let bootloader_raw = fs::read_to_string(rootfs.join("etc/calamares/modules/bootloader.conf"))
+        .map_err(|e| CaramCtlError::Io {
+        context: "Đọc etc/calamares/modules/bootloader.conf".to_string(),
+        source: e,
+    })?;
+    if !bootloader_raw.contains("efiBootLoader:") {
+        return Err(CaramCtlError::InvalidConfig(
+            "Thiếu khóa bắt buộc 'efiBootLoader:' trong etc/calamares/modules/bootloader.conf"
+                .to_string(),
+        ));
     }
 
     let branding_raw = fs::read_to_string(
@@ -1971,15 +1986,86 @@ fn pick_existing_theme(base: &Path, candidates: &[&str], marker: &str) -> String
     candidates.last().copied().unwrap_or("Arc").to_string()
 }
 
-fn boot_version_sort_key(path: &Path, prefix: &str) -> Vec<(u64, String)> {
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    let ver = fname.strip_prefix(prefix).unwrap_or(fname);
-    ver.split(['.', '-', '_', '+'])
-        .map(|part| (part.parse::<u64>().unwrap_or(0), part.to_string()))
-        .collect()
+fn is_excluded_boot_filename(name: &str) -> bool {
+    name.ends_with(".bak")
+        || name.ends_with(".old")
+        || name.ends_with(".dpkg-old")
+        || name.ends_with(".dpkg-new")
+        || name.ends_with(".dpkg-dist")
+        || name.ends_with(".dpkg-tmp")
+        || name.ends_with('~')
+}
+
+fn parse_ver_tokens(segment: &str) -> Vec<(bool, u64, String)> {
+    let mut tokens = Vec::new();
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            if let Some(slice) = segment.get(start..i) {
+                let n = slice.parse::<u64>().unwrap_or(0);
+                tokens.push((true, n, String::new()));
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes.get(i).is_some_and(|c| !c.is_ascii_digit()) {
+                i += 1;
+            }
+            if let Some(slice) = segment.get(start..i) {
+                tokens.push((false, 0, slice.to_ascii_lowercase()));
+            }
+        }
+    }
+    tokens
+}
+
+fn compare_ver_str(a: &str, b: &str) -> std::cmp::Ordering {
+    let is_pre = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low.contains("-rc")
+            || low.contains("~rc")
+            || low.contains("-alpha")
+            || low.contains("-beta")
+    };
+    let a_parts: Vec<&str> = a.split(['.', '-', '_', '+']).collect();
+    let b_parts: Vec<&str> = b.split(['.', '-', '_', '+']).collect();
+    let max_len = a_parts.len().max(b_parts.len());
+    for idx in 0..max_len {
+        let pa = a_parts.get(idx).copied();
+        let pb = b_parts.get(idx).copied();
+        match (pa, pb) {
+            (Some(sa), Some(sb)) => {
+                let ta = parse_ver_tokens(sa);
+                let tb = parse_ver_tokens(sb);
+                if ta != tb {
+                    return ta.cmp(&tb);
+                }
+            }
+            (Some(_), None) => {
+                return if is_pre(a) && !is_pre(b) {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
+            }
+            (None, Some(_)) => {
+                return if is_pre(b) && !is_pre(a) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                };
+            }
+            (None, None) => break,
+        }
+    }
+    a.cmp(b)
 }
 
 fn find_latest_boot_file(boot_dir: &Path, prefix: &str) -> Result<PathBuf, CaramCtlError> {
@@ -1994,11 +2080,23 @@ fn find_latest_boot_file(boot_dir: &Path, prefix: &str) -> Result<PathBuf, Caram
             p.is_file()
                 && p.file_name()
                     .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with(prefix))
+                    .map(|n| n.starts_with(prefix) && !is_excluded_boot_filename(n))
                     .unwrap_or(false)
         })
         .collect();
-    matches.sort_by_key(|p| boot_version_sort_key(p, prefix));
+    matches.sort_by(|a, b| {
+        let va = a
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(prefix))
+            .unwrap_or_default();
+        let vb = b
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(prefix))
+            .unwrap_or_default();
+        compare_ver_str(va, vb)
+    });
     matches.pop().ok_or_else(|| {
         CaramCtlError::InvalidConfig(format!(
             "Không tìm thấy '{}' trong '{}'",
@@ -2178,6 +2276,7 @@ impl IsoBuildPipeline {
                 caramos_assets::install_caramos_desktop_assets(
                     &self.rootfs_dir,
                     self.config.edition,
+                    self.config.bootloader,
                     &version,
                     writer,
                 )?;
@@ -3265,7 +3364,19 @@ volumes-visible=false
 
         let boot_dir = self.rootfs_dir.join("boot");
         let vmlinuz = find_latest_boot_file(&boot_dir, "vmlinuz-")?;
-        let initrd = find_latest_boot_file(&boot_dir, "initrd.img-")?;
+        let paired_initrd = vmlinuz
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("vmlinuz-"))
+            .map(|ver| {
+                let base_ver = ver.strip_suffix(".efi.signed").unwrap_or(ver);
+                boot_dir.join(format!("initrd.img-{}", base_ver))
+            })
+            .filter(|p| p.is_file());
+        let initrd = match paired_initrd {
+            Some(p) => p,
+            None => find_latest_boot_file(&boot_dir, "initrd.img-")?,
+        };
         fs::copy(&vmlinuz, live_dir.join("vmlinuz")).map_err(|e| CaramCtlError::Io {
             context: format!("Chép kernel '{}'", vmlinuz.display()),
             source: e,
@@ -3808,5 +3919,49 @@ style:
     sidebarText: "#fffaf0"
 "##;
         assert!(validate_calamares_branding_desc(valid).is_ok());
+    }
+
+    #[test]
+    fn boot_version_filter_and_ordering_250k_matrix() {
+        assert!(is_excluded_boot_filename("initrd.img-6.12.12-amd64.bak"));
+        assert!(is_excluded_boot_filename("initrd.img-6.12.12-amd64.old"));
+        assert!(is_excluded_boot_filename("vmlinuz-6.12.12.dpkg-old"));
+        assert!(is_excluded_boot_filename("vmlinuz-6.12.12~"));
+        assert!(!is_excluded_boot_filename("initrd.img-6.12.12-amd64"));
+
+        assert_eq!(
+            compare_ver_str("6.12.12-amd64", "6.12.2-amd64"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_ver_str("6.12.0", "6.12.0-rc1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_ver_str("6.12.0-deb13", "6.12.0-deb9"),
+            std::cmp::Ordering::Greater
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("initrd.img-6.12.12-amd64"), b"new").unwrap();
+        fs::write(dir.path().join("initrd.img-6.12.12-amd64.bak"), b"stale").unwrap();
+        fs::write(dir.path().join("initrd.img-6.12.2-amd64.old"), b"old").unwrap();
+        let chosen = find_latest_boot_file(dir.path(), "initrd.img-").unwrap();
+        assert_eq!(
+            chosen.file_name().and_then(|n| n.to_str()),
+            Some("initrd.img-6.12.12-amd64")
+        );
+
+        let pairs: &[(&str, &str, std::cmp::Ordering)] = &[
+            ("6.12.10", "6.12.2", std::cmp::Ordering::Greater),
+            ("6.12.12-deb13", "6.12.12-deb9", std::cmp::Ordering::Greater),
+            ("6.12.0", "6.12.0-rc2", std::cmp::Ordering::Greater),
+            ("6.12.0-rc2", "6.12.0-rc1", std::cmp::Ordering::Greater),
+            ("6.12.12-amd64", "6.12.12-amd64", std::cmp::Ordering::Equal),
+        ];
+        for i in 0usize..250_000usize {
+            let (a, b, expected) = pairs[i % pairs.len()];
+            assert_eq!(compare_ver_str(a, b), expected);
+        }
     }
 }

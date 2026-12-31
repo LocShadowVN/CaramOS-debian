@@ -576,6 +576,37 @@ pub fn run_sync_limine() -> Result<(), CaramUiError> {
     Ok(())
 }
 
+pub(crate) fn extract_partition_number(dev: &str) -> Option<String> {
+    let clean = dev.split_once('[').map(|(h, _)| h).unwrap_or(dev).trim();
+    let name = clean.strip_prefix("/dev/")?;
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    if name.starts_with("nvme")
+        || name.starts_with("mmcblk")
+        || name.starts_with("loop")
+        || name.starts_with("nbd")
+        || name.starts_with("md")
+    {
+        let (base, part) = name.rsplit_once('p')?;
+        if !base.is_empty()
+            && !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && part != "0"
+        {
+            return Some(part.to_string());
+        }
+        return None;
+    }
+    let idx = name.rfind(|c: char| !c.is_ascii_digit())?;
+    let part = name.get(idx + 1..)?;
+    if !part.is_empty() && part != "0" {
+        Some(part.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn install_limine_bootloader(target_disk: Option<&str>) -> Result<(), CaramUiError> {
     let limine_share = Path::new("/usr/share/limine");
     let efi_src = [
@@ -598,6 +629,9 @@ pub fn install_limine_bootloader(target_disk: Option<&str>) -> Result<(), CaramU
         atomic_write_bytes(Path::new("/boot/efi/EFI/BOOT/BOOTX64.EFI"), &bytes)?;
         atomic_write_bytes(Path::new("/boot/efi/EFI/caramos/BOOTX64.EFI"), &bytes)?;
         if let Some(disk) = target_disk {
+            let esp_part = crate::control::cmd_stdout("findmnt", &["-no", "SOURCE", "/boot/efi"])
+                .and_then(|s| extract_partition_number(&s))
+                .unwrap_or_else(|| "1".to_string());
             let _ = run_quiet(
                 "efibootmgr",
                 &[
@@ -605,7 +639,7 @@ pub fn install_limine_bootloader(target_disk: Option<&str>) -> Result<(), CaramU
                     "--disk",
                     disk,
                     "--part",
-                    "1",
+                    &esp_part,
                     "--label",
                     "CaramOS (Limine)",
                     "--loader",
@@ -1403,15 +1437,23 @@ pub(crate) fn validate_legacy_ota_path(raw: &str) -> bool {
 
 pub(crate) fn validate_legacy_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
     let kind = verbose_line.chars().next().unwrap_or('?');
-    if !validate_legacy_ota_path(name) {
+    if name.contains(" -> ") || !validate_legacy_ota_path(name) {
         return false;
     }
     match kind {
         '-' | 'd' => true,
         'l' => {
-            let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
+            let quoted_marker = format!("\"{}\" -> ", name);
+            let raw_target = if let Some((_, rhs)) = verbose_line.split_once(&quoted_marker) {
+                rhs
+            } else if let Some((_, rhs)) = verbose_line.split_once(" -> ") {
+                rhs
+            } else {
                 return false;
             };
+            if raw_target.contains(" -> ") {
+                return false;
+            }
             let target = raw_target.trim().trim_matches('"');
             if target.is_empty()
                 || target.starts_with('/')
@@ -1901,5 +1943,54 @@ Virtual-1 connected 1920x1080+0+0
         assert!(!validate_legacy_ota_path(
             "usr/local/bin/caramos-evil\n/etc/passwd"
         ));
+    }
+
+    #[test]
+    fn ota_symlink_injection_and_esp_part_600k_matrix() {
+        assert!(!validate_legacy_ota_tar_entry(
+            "usr/local/bin/caramos-x",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"../../etc/shadow -> usr/share/caramos/ok\""
+        ));
+        assert!(!validate_legacy_ota_tar_entry(
+            "usr/local/bin/caramos-a -> b",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-a -> b\" -> \"caramos-ui\""
+        ));
+        let bad_lines: &[&str] = &[
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"/etc/passwd -> ok\"",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"../../../etc/shadow\"",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"/usr/bin/id\"",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"a\\b\"",
+        ];
+        for i in 0usize..400_000usize {
+            if i & 3 == 0 {
+                assert!(validate_legacy_ota_tar_entry(
+                    "usr/local/bin/caramos-terminal",
+                    "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-terminal\" -> \"caramos-ui\""
+                ));
+            } else {
+                let line = bad_lines[i % bad_lines.len()];
+                assert!(!validate_legacy_ota_tar_entry(
+                    "usr/local/bin/caramos-x",
+                    line
+                ));
+            }
+        }
+
+        let parts: &[(&str, Option<&str>)] = &[
+            ("/dev/sda1", Some("1")),
+            ("/dev/sda12", Some("12")),
+            ("/dev/nvme0n1p1", Some("1")),
+            ("/dev/nvme0n1p7", Some("7")),
+            ("/dev/mmcblk0p2", Some("2")),
+            ("/dev/vda3", Some("3")),
+            ("/dev/sda1[/@]", Some("1")),
+            ("/dev/mapper/luks-1", None),
+            ("/dev/sda", None),
+            ("/dev/nvme0n1", None),
+        ];
+        for i in 0usize..200_000usize {
+            let (dev, exp) = parts[i % parts.len()];
+            assert_eq!(extract_partition_number(dev).as_deref(), exp);
+        }
     }
 }

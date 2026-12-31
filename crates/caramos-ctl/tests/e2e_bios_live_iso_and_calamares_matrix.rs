@@ -17,7 +17,7 @@ fn bios_live_iso_grub_limine_plymouth_and_xorg_contract() -> Result<(), String> 
     let root = repo_root();
     let ctl = env!("CARGO_BIN_EXE_caramos-ctl");
     let tmp = TempDir::new().map_err(|e| format!("tempdir: {e}"))?;
-    let ver = "0.1.2-rc.2";
+    let ver = "0.1.2-rc.3";
 
     for (edition, bootloader) in [
         ("desktop", "grub"),

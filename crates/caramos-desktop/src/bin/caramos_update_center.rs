@@ -432,30 +432,78 @@ pub(crate) fn is_apt_lock_error(stderr: &str) -> bool {
         || lower.contains("unable to lock directory")
 }
 
+fn parse_apt_size_token_mib(num_raw: &str, unit_raw: &str) -> Option<u64> {
+    let cleaned = if let Some((head, tail)) = num_raw.split_once(',') {
+        if tail.len() == 3
+            && tail.bytes().all(|b| b.is_ascii_digit())
+            && !head.is_empty()
+            && head.bytes().all(|b| b.is_ascii_digit() || b == b',')
+        {
+            num_raw.replace(',', "")
+        } else {
+            num_raw.replace(',', ".")
+        }
+    } else {
+        num_raw.to_string()
+    };
+    let val = cleaned.parse::<f64>().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let unit = unit_raw.to_ascii_lowercase();
+    if unit.starts_with("gb") || unit.starts_with("gib") {
+        Some((val * 1024.0).ceil() as u64)
+    } else if unit.starts_with("mb") || unit.starts_with("mib") {
+        Some(val.ceil() as u64)
+    } else if unit.starts_with("kb") || unit.starts_with("kib") {
+        Some((val / 1024.0).ceil() as u64)
+    } else if unit == "b" {
+        Some((val / (1024.0 * 1024.0)).ceil() as u64)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_apt_print_uris_mib(stdout: &str) -> u64 {
+    let total_bytes: u64 = stdout
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('\'') {
+                return None;
+            }
+            trimmed.split_whitespace().nth(2)?.parse::<u64>().ok()
+        })
+        .fold(0u64, u64::saturating_add);
+    total_bytes.div_ceil(1024 * 1024).saturating_add(512)
+}
+
 pub(crate) fn parse_apt_required_download_mib(sim_stdout: &str) -> u64 {
     let mut extra_mib = 0u64;
+    let mut download_mib = 0u64;
     for line in sim_stdout.lines() {
-        let lower = line.to_ascii_lowercase();
+        let lower = line.trim().to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("after this operation,") {
+            if rest.contains("will be freed") && !rest.contains("will be used") {
+                continue;
+            }
             let mut parts = rest.split_whitespace();
             if let (Some(num_str), Some(unit)) = (parts.next(), parts.next()) {
-                let normalized = num_str.replace(',', ".");
-                if let Ok(val) = normalized.parse::<f64>() {
-                    if val.is_finite() && val > 0.0 {
-                        if unit.starts_with("gb") || unit.starts_with("gib") {
-                            extra_mib = extra_mib.saturating_add((val * 1024.0).ceil() as u64);
-                        } else if unit.starts_with("mb") || unit.starts_with("mib") {
-                            extra_mib = extra_mib.saturating_add(val.ceil() as u64);
-                        } else if unit.starts_with("kb") || unit.starts_with("kib") {
-                            extra_mib = extra_mib.saturating_add((val / 1024.0).ceil() as u64);
-                        }
-                    }
+                if let Some(mib) = parse_apt_size_token_mib(num_str, unit) {
+                    extra_mib = extra_mib.saturating_add(mib);
+                }
+            }
+        } else if let Some(rest) = lower.strip_prefix("need to get ") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(num_str), Some(unit)) = (parts.next(), parts.next()) {
+                if let Some(mib) = parse_apt_size_token_mib(num_str, unit) {
+                    download_mib = download_mib.saturating_add(mib);
                 }
             }
         }
     }
     // Luôn chừa 512 MiB dự phòng cho initrd / nhân mới
-    extra_mib.saturating_add(512)
+    extra_mib.saturating_add(download_mib).saturating_add(512)
 }
 
 /// Trả về `Err(())` khi không kết nối được GitHub, `Ok(None)` khi đã là bản mới nhất.
@@ -846,16 +894,24 @@ fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopE
 
 fn validate_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
     let kind = verbose_line.chars().next().unwrap_or('?');
-    if !validate_ota_entry_path(name) {
+    if name.contains(" -> ") || !validate_ota_entry_path(name) {
         return false;
     }
     match kind {
         '-' | 'd' => true,
         'l' => {
-            // Chỉ chấp nhận symlink tương đối cùng vùng cho phép (không bắt đầu bằng `/`, không chứa `..` hay `\`).
-            let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
+            // Chỉ chấp nhận symlink tương đối cùng vùng cho phép (không bắt đầu bằng `/`, không chứa `..`, `\` hay ` -> `).
+            let quoted_marker = format!("\"{}\" -> ", name);
+            let raw_target = if let Some((_, rhs)) = verbose_line.split_once(&quoted_marker) {
+                rhs
+            } else if let Some((_, rhs)) = verbose_line.split_once(" -> ") {
+                rhs
+            } else {
                 return false;
             };
+            if raw_target.contains(" -> ") {
+                return false;
+            }
             let target = raw_target.trim().trim_matches('"');
             if target.is_empty()
                 || target.starts_with('/')
@@ -1045,18 +1101,35 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
 }
 
 fn ensure_disk_space_for_apt(safe_path: &str) -> Result<(), CaramDesktopError> {
-    let sim_required_mib = Command::new("apt-get")
+    let uris_required_mib = Command::new("apt-get")
         .env("PATH", safe_path)
         .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .args(["-s", "full-upgrade"])
+        .args(["--print-uris", "-qq", "full-upgrade"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| parse_apt_required_download_mib(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or(512)
+        .map(|o| parse_apt_print_uris_mib(&String::from_utf8_lossy(&o.stdout)));
+    let sim_required_mib = uris_required_mib
+        .filter(|&m| m > 512)
+        .unwrap_or_else(|| {
+            Command::new("apt-get")
+                .env("PATH", safe_path)
+                .env("LC_ALL", "C")
+                .env("LANGUAGE", "C")
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .args(["-s", "full-upgrade"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| parse_apt_required_download_mib(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or(512)
+        })
         .max(1024);
 
     let check_shortfall = || {
@@ -1114,8 +1187,11 @@ fn apt_repair() -> Result<(), CaramDesktopError> {
 
     let cfg = Command::new("dpkg")
         .env("PATH", SAFE_PATH)
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .args(["--configure", "-a"])
+        .args(["--force-confdef", "--force-confold", "--configure", "-a"])
+        .stdin(Stdio::null())
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "dpkg".to_string(),
@@ -1136,8 +1212,21 @@ fn apt_repair() -> Result<(), CaramDesktopError> {
 
     let fix = Command::new("apt-get")
         .env("PATH", SAFE_PATH)
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .args(["-o", "DPkg::Lock::Timeout=60", "-f", "install", "-y"])
+        .args([
+            "-o",
+            "DPkg::Lock::Timeout=60",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            "-f",
+            "install",
+            "-y",
+        ])
+        .stdin(Stdio::null())
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "apt-get".to_string(),
@@ -1160,11 +1249,13 @@ fn apt_repair() -> Result<(), CaramDesktopError> {
 
 fn apt_upgrade() -> Result<(), CaramDesktopError> {
     const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-    ensure_disk_space_for_apt(SAFE_PATH)?;
     let upd = Command::new("apt-get")
         .env("PATH", SAFE_PATH)
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=180", "update"])
+        .stdin(Stdio::null())
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "apt-get".to_string(),
@@ -1180,8 +1271,11 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
         }
         eprintln!("[WARN] apt-get update: {}", err);
     }
+    ensure_disk_space_for_apt(SAFE_PATH)?;
     let upg = Command::new("apt-get")
         .env("PATH", SAFE_PATH)
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args([
             "-o",
@@ -1193,6 +1287,7 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
             "full-upgrade",
             "-y",
         ])
+        .stdin(Stdio::null())
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "apt-get".to_string(),
@@ -2608,7 +2703,7 @@ mod tests {
             parse_apt_required_download_mib(
                 "Need to get 120 MB of archives.\nAfter this operation, 250 MB of additional disk space will be used."
             ),
-            762
+            882
         );
         assert_eq!(
             parse_apt_required_download_mib(
@@ -2617,8 +2712,71 @@ mod tests {
             2048
         );
         assert_eq!(
+            parse_apt_required_download_mib(
+                "After this operation, 2.5 GB disk space will be freed."
+            ),
+            512
+        );
+        assert_eq!(
+            parse_apt_required_download_mib(
+                "After this operation, 1,250 MB of additional disk space will be used."
+            ),
+            1762
+        );
+        assert_eq!(
+            parse_apt_print_uris_mib(
+                "'http://deb.debian.org/debian/pool/main/a/app.deb' app.deb 10485760 SHA256:abc\n"
+            ),
+            522
+        );
+        assert_eq!(
             parse_apt_required_download_mib("0 upgraded, 0 newly installed"),
             512
         );
+        assert!(!validate_ota_tar_entry(
+            "usr/local/bin/caramos-bad",
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-bad\" -> \"/etc/shadow -> ok\""
+        ));
+    }
+
+    #[test]
+    fn apt_space_and_ota_symlink_bypass_250k_fuzz() {
+        let mut buf = String::with_capacity(96);
+        for i in 0usize..250_000usize {
+            match i & 3 {
+                0 => {
+                    let mb = (i % 4000) + 1;
+                    buf.clear();
+                    use std::fmt::Write;
+                    let _ = write!(
+                        &mut buf,
+                        "After this operation, {mb} MB disk space will be freed."
+                    );
+                    assert_eq!(parse_apt_required_download_mib(&buf), 512);
+                }
+                1 => {
+                    let bytes = ((i % 1024) as u64 + 1) * 1024 * 1024;
+                    buf.clear();
+                    use std::fmt::Write;
+                    let _ = writeln!(&mut buf, "'http://x/p.deb' p.deb {bytes} SHA256:0");
+                    assert_eq!(
+                        parse_apt_print_uris_mib(&buf),
+                        ((i % 1024) as u64 + 1) + 512
+                    );
+                }
+                2 => {
+                    assert!(!validate_ota_tar_entry(
+                        "usr/local/bin/caramos-x",
+                        "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-x\" -> \"/etc/passwd -> ok\""
+                    ));
+                }
+                _ => {
+                    assert!(validate_ota_tar_entry(
+                        "usr/local/bin/caramos-terminal",
+                        "lrwxrwxrwx 0/0 0 2026-01-01 00:00 \"usr/local/bin/caramos-terminal\" -> \"caramos-ui\""
+                    ));
+                }
+            }
+        }
     }
 }

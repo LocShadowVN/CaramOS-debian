@@ -135,6 +135,8 @@ struct ServerStatusReport {
 fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(bin)
         .env("PATH", SYS_PATH)
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .args(args)
         .output()
         .ok()?;
@@ -539,27 +541,77 @@ fn download_capped(
     Ok(())
 }
 
+fn atomic_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
+    let Some(parent) = dst.parent() else {
+        return Err(format!("Đường dẫn đích không hợp lệ: {}", dst.display()));
+    };
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("bin");
+    let tmp = parent.join(format!(".{}.ota-tmp-{}", name, std::process::id()));
+    let copy_res = fs::copy(src, &tmp).map_err(|e| format!("Sao chép '{}': {}", tmp.display(), e));
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Đặt quyền '{}': {}", tmp.display(), e));
+        }
+    }
+    if let Err(e) = fs::rename(&tmp, dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Đổi tên '{}' -> '{}': {}",
+            tmp.display(),
+            dst.display(),
+            e
+        ));
+    }
+    Ok(())
+}
+
 fn backup_current_caramos_files() -> Result<(), String> {
     let backup = Path::new(OTA_BACKUP_DIR);
-    let _ = fs::remove_dir_all(backup);
-    let bin_bkp = backup.join("usr/local/bin");
-    let etc_bkp = backup.join("etc");
+    let staging = Path::new("/var/lib/caramos/ota-backup/latest.new");
+    let _ = fs::remove_dir_all(staging);
+    let bin_bkp = staging.join("usr/local/bin");
+    let etc_bkp = staging.join("etc");
     fs::create_dir_all(&bin_bkp).map_err(|e| e.to_string())?;
     fs::create_dir_all(&etc_bkp).map_err(|e| e.to_string())?;
     if let Ok(rd) = fs::read_dir("/usr/local/bin") {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with("caramos-") && entry.path().is_file() {
-                let _ = fs::copy(entry.path(), bin_bkp.join(name));
+                if let Err(e) = fs::copy(entry.path(), bin_bkp.join(&name)) {
+                    let _ = fs::remove_dir_all(staging);
+                    return Err(format!("Sao lưu '{}': {}", name, e));
+                }
             }
         }
     }
     for meta in ["caramos-version", "caramos-edition", "caramos-channel"] {
         let src = Path::new("/etc").join(meta);
         if src.is_file() {
-            let _ = fs::copy(&src, etc_bkp.join(meta));
+            if let Err(e) = fs::copy(&src, etc_bkp.join(meta)) {
+                let _ = fs::remove_dir_all(staging);
+                return Err(format!("Sao lưu '{}': {}", meta, e));
+            }
         }
     }
+    let old = Path::new("/var/lib/caramos/ota-backup/latest.old");
+    let _ = fs::remove_dir_all(old);
+    if backup.exists() {
+        let _ = fs::rename(backup, old);
+    }
+    if let Err(e) = fs::rename(staging, backup) {
+        if old.exists() {
+            let _ = fs::rename(old, backup);
+        }
+        return Err(format!("Hoán đổi bản sao lưu OTA: {}", e));
+    }
+    let _ = fs::remove_dir_all(old);
     Ok(())
 }
 
@@ -583,7 +635,7 @@ fn run_ota(action: OtaAction) -> ExitCode {
             if let Ok(rd) = fs::read_dir(&src_bin) {
                 for entry in rd.flatten() {
                     let dst = Path::new("/usr/local/bin").join(entry.file_name());
-                    if let Err(e) = fs::copy(entry.path(), &dst) {
+                    if let Err(e) = atomic_copy_executable(&entry.path(), &dst) {
                         eprintln!(
                             "[caramos-server] Khôi phục '{}' thất bại: {}",
                             dst.display(),
@@ -716,8 +768,17 @@ fn run_ota(action: OtaAction) -> ExitCode {
                 eprintln!("[caramos-server] Không sao lưu được bản hiện tại: {}", e);
                 return ExitCode::FAILURE;
             }
-            if run_inherit("tar", &["--no-same-owner", "-xzf", &bundle_s, "-C", "/"])
-                != ExitCode::SUCCESS
+            if run_inherit(
+                "tar",
+                &[
+                    "--no-same-owner",
+                    "--unlink-first",
+                    "-xzf",
+                    &bundle_s,
+                    "-C",
+                    "/",
+                ],
+            ) != ExitCode::SUCCESS
             {
                 eprintln!("[caramos-server] Giải nén OTA thất bại — có thể chạy `sudo caramos-server ota rollback`.");
                 return ExitCode::FAILURE;

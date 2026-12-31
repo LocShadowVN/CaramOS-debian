@@ -255,9 +255,10 @@ fn active_file_path(home: &Path) -> PathBuf {
 fn atomic_write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("Không mã hóa được JSON phong cách: {}", e))?;
-    let Some(parent) = path.parent() else {
-        return Err("Đường dẫn cấu hình phong cách không hợp lệ.".to_string());
-    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|e| format!("Không tạo được '{}': {}", parent.display(), e))?;
     let mut tmp = NamedTempFile::new_in(parent)

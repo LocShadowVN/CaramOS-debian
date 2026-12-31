@@ -757,26 +757,27 @@ pub fn detect_vietnamese_encoding(input: &str) -> VnEncoding {
     let mut has_vni_marker = false;
 
     let mut i = 0usize;
+    let mut vni_pair_hits = 0i32;
     while let Some(&c) = chars.get(i) {
-        if matches!(
-            c,
-            'ø' | 'Ø' | 'û' | 'Û' | 'ï' | 'Ï' | 'ñ' | 'Ñ' | 'ö' | 'Ö' | 'æ' | 'Æ' | 'î' | 'Î'
-        ) {
-            has_vni_marker = true;
-            vni_score = vni_score.saturating_add(4);
-        }
         if let Some(&next) = chars.get(i.saturating_add(1)) {
             let is_common_unicode_digraph = matches!(
                 (c, next),
                 ('o' | 'O', 'à' | 'á' | 'ã' | 'À' | 'Á' | 'Ã') | ('u' | 'U', 'à' | 'á' | 'À' | 'Á')
             );
             if !is_common_unicode_digraph && vni_pair_to_unicode(c, next).is_some() {
+                vni_pair_hits = vni_pair_hits.saturating_add(1);
                 vni_score = vni_score.saturating_add(5);
                 i = i.saturating_add(2);
                 continue;
             }
         }
-        // Chỉ chấm điểm các byte ĐẶC TRƯNG của TCVN3 (loại bỏ nguyên âm Unicode Latin-1 hợp lệ như àáâãèéêìíòóôõùúý)
+        if matches!(c, 'ñ' | 'Ñ' | 'ö' | 'Ö' | 'æ' | 'Æ' | 'î' | 'Î') {
+            has_vni_marker = true;
+            if vni_pair_hits > 0 {
+                vni_score = vni_score.saturating_add(4);
+            }
+        }
+        // Chấm điểm đầy đủ bộ byte ĐẶC TRƯNG của TCVN3 (gồm cả æ/î/ñ/ö và ø/û/ï vì là nguyên âm đơn TCVN3)
         if matches!(
             c,
             '\u{00A1}'..='\u{00AE}'
@@ -786,8 +787,12 @@ pub fn detect_vietnamese_encoding(input: &str) -> VnEncoding {
                 | '\u{00D0}'..='\u{00D6}'
                 | '\u{00DE}'..='\u{00DF}'
                 | '\u{00E5}'
+                | '\u{00E6}'
                 | '\u{00EB}'
+                | '\u{00EE}'
                 | '\u{00EF}'
+                | '\u{00F1}'
+                | '\u{00F6}'
                 | '\u{00F8}'
                 | '\u{00FB}'
                 | '\u{00FC}'
@@ -798,10 +803,12 @@ pub fn detect_vietnamese_encoding(input: &str) -> VnEncoding {
         i = i.saturating_add(1);
     }
 
-    if (has_vni_marker || vni_score >= 10) && vni_score > tcvn_score {
+    if vni_pair_hits > 0 && (has_vni_marker || vni_score >= 10) && vni_score > tcvn_score {
         VnEncoding::VniWindows
-    } else if tcvn_score >= 3 && tcvn_score > vni_score {
+    } else if tcvn_score >= 3 && tcvn_score >= vni_score {
         VnEncoding::Tcvn3
+    } else if has_vni_marker && vni_pair_hits > 0 {
+        VnEncoding::VniWindows
     } else {
         VnEncoding::Unicode
     }
@@ -854,7 +861,10 @@ pub fn convert_text_file_to_unicode(
     };
     let (enc, converted) = convert_vietnamese_text(&input, mode);
 
-    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let parent = src
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let stem = src
         .file_stem()
         .and_then(|s| s.to_str())
@@ -894,11 +904,54 @@ pub fn convert_text_file_to_unicode(
 }
 
 fn unescape_xml_text(raw: &str) -> String {
-    raw.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp_pos) = rest.find('&') {
+        let Some(before) = rest.get(..amp_pos) else {
+            break;
+        };
+        out.push_str(before);
+        let Some(after_amp) = rest.get(amp_pos + 1..) else {
+            out.push('&');
+            return out;
+        };
+        let Some(semi_rel) = after_amp.find(';') else {
+            out.push('&');
+            out.push_str(after_amp);
+            return out;
+        };
+        if semi_rel == 0 || semi_rel > 12 {
+            out.push('&');
+            rest = after_amp;
+            continue;
+        }
+        let ent = after_amp.get(..semi_rel).unwrap_or("");
+        let decoded = match ent {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "amp" => Some('&'),
+            s if s.starts_with("#x") || s.starts_with("#X") => s
+                .get(2..)
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .and_then(char::from_u32),
+            s if s.starts_with('#') => s
+                .get(1..)
+                .and_then(|d| d.parse::<u32>().ok())
+                .and_then(char::from_u32),
+            _ => None,
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = after_amp.get(semi_rel + 1..).unwrap_or("");
+        } else {
+            out.push('&');
+            rest = after_amp;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn escape_xml_text(raw: &str) -> String {
@@ -948,9 +1001,10 @@ fn rewrite_xml_text_elements(
         let Some(tag_head) = after_open_start.get(..=gt_rel) else {
             break;
         };
-        // Đảm bảo đúng tên thẻ (theo sau là '>' hoặc khoảng trắng) và không phải thẻ tự đóng `<w:t/>`
+        // Đảm bảo đúng tên thẻ (theo sau là '>' hoặc khoảng trắng XML) và không phải thẻ tự đóng `<w:t/>`
         let next_ch = tag_head.chars().nth(open_tag.chars().count());
-        if !matches!(next_ch, Some('>' | ' ')) || tag_head.ends_with("/>") {
+        if !next_ch.is_some_and(|c| c == '>' || c.is_ascii_whitespace()) || tag_head.ends_with("/>")
+        {
             out.push_str(tag_head);
             rest = after_open_start.get(gt_rel + 1..).unwrap_or("");
             continue;
@@ -1047,6 +1101,46 @@ pub fn convert_office_file_to_unicode(
         return Err("Chỉ hỗ trợ tệp Word (.docx) hoặc Excel (.xlsx).".to_string());
     }
 
+    const MAX_OOXML_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+    let list_out = Command::new("unzip")
+        .args(["-Z", "-l", "--", &src.to_string_lossy()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cần cài `unzip` để đọc tệp .{}: {}", ext, e))?;
+    if !list_out.status.success() {
+        return Err(format!(
+            "Không kiểm tra được tệp .{}: {}",
+            ext,
+            String::from_utf8_lossy(&list_out.stderr).trim()
+        ));
+    }
+    let list_txt = String::from_utf8_lossy(&list_out.stdout);
+    let mut total_uncompressed = 0u64;
+    for line in list_txt.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('l') && trimmed.len() >= 10 {
+            return Err("Từ chối tệp Office chứa symlink bên trong (bảo mật).".to_string());
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() >= 9 && (trimmed.starts_with('-') || trimmed.starts_with('d')) {
+            if let Some(sz_s) = cols.get(3) {
+                if let Ok(sz) = sz_s.parse::<u64>() {
+                    total_uncompressed = total_uncompressed.saturating_add(sz);
+                    if total_uncompressed > MAX_OOXML_UNCOMPRESSED_BYTES {
+                        return Err(
+                            "Tệp Office giải nén vượt quá giới hạn an toàn 64 MiB.".to_string()
+                        );
+                    }
+                }
+            }
+            if let Some(entry_name) = cols.last() {
+                if entry_name.starts_with('/') || entry_name.split('/').any(|seg| seg == "..") {
+                    return Err("Từ chối tệp Office chứa đường dẫn nguy hiểm.".to_string());
+                }
+            }
+        }
+    }
+
     let stage = tempfile::tempdir().map_err(|e| format!("Không tạo thư mục tạm: {}", e))?;
     let unzip_out = Command::new("unzip")
         .args([
@@ -1068,39 +1162,77 @@ pub fn convert_office_file_to_unicode(
         ));
     }
 
+    // Kiểm tra hậu giải nén: từ chối tuyệt đối mọi symlink trong thư mục stage
+    let mut scan_stack = vec![stage.path().to_path_buf()];
+    while let Some(dir) = scan_stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                return Err(
+                    "Từ chối tệp Office chứa symlink sau khi giải nén (bảo mật).".to_string(),
+                );
+            }
+            if meta.file_type().is_dir() {
+                scan_stack.push(p);
+            }
+        }
+    }
+
     let mut total_runs = 0usize;
     let mut xml_targets: Vec<PathBuf> = Vec::new();
+    let mut xlsx_font_hint: Option<VnEncoding> = None;
     if ext == "docx" {
         let word_dir = stage.path().join("word");
-        if let Ok(rd) = fs::read_dir(&word_dir) {
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == "document.xml"
-                    || name == "styles.xml"
-                    || (name.starts_with("header") && name.ends_with(".xml"))
-                    || (name.starts_with("footer") && name.ends_with(".xml"))
-                {
-                    xml_targets.push(entry.path());
+        if fs::symlink_metadata(&word_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            if let Ok(rd) = fs::read_dir(&word_dir) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name == "document.xml"
+                        || name == "styles.xml"
+                        || (name.starts_with("header") && name.ends_with(".xml"))
+                        || (name.starts_with("footer") && name.ends_with(".xml"))
+                    {
+                        xml_targets.push(entry.path());
+                    }
                 }
             }
         }
     } else {
-        for rel in ["xl/sharedStrings.xml", "xl/styles.xml"] {
+        // Xử lý xl/styles.xml trước để giữ gợi ý phông chữ (.Vn* / VNI-*) cho sharedStrings.xml
+        for rel in ["xl/styles.xml", "xl/sharedStrings.xml"] {
             let p = stage.path().join(rel);
-            if p.is_file() {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
                 xml_targets.push(p);
             }
         }
     }
 
     for p in xml_targets {
+        if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+            continue;
+        }
         if let Ok(raw) = fs::read_to_string(&p) {
             let (updated, count) = if ext == "docx" {
                 convert_docx_xml(&raw, mode)
             } else if p.file_name().is_some_and(|n| n == "styles.xml") {
-                (normalize_legacy_font_attrs(&raw).0, 0)
+                let (next_xml, hint) = normalize_legacy_font_attrs(&raw);
+                xlsx_font_hint = hint;
+                (next_xml, 0)
             } else {
-                convert_xlsx_shared_strings_xml(&raw, mode)
+                let eff_mode = match (mode, xlsx_font_hint) {
+                    (VnConvertMode::AutoToUnicode, Some(VnEncoding::Tcvn3)) => {
+                        VnConvertMode::Tcvn3ToUnicode
+                    }
+                    (VnConvertMode::AutoToUnicode, Some(VnEncoding::VniWindows)) => {
+                        VnConvertMode::VniToUnicode
+                    }
+                    _ => mode,
+                };
+                convert_xlsx_shared_strings_xml(&raw, eff_mode)
             };
             if count > 0 || updated != raw {
                 fs::write(&p, updated.as_bytes())
@@ -1110,7 +1242,11 @@ pub fn convert_office_file_to_unicode(
         }
     }
 
-    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let parent_rel = src
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let abs_parent = fs::canonicalize(parent_rel).unwrap_or_else(|_| parent_rel.to_path_buf());
     let stem = src
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1120,17 +1256,27 @@ pub fn convert_office_file_to_unicode(
         VnConvertMode::UnicodeToTcvn3 => "tcvn3",
         _ => "unicode",
     };
-    let mut dst = parent.join(format!("{}_{}.{}", stem, suffix, ext));
+    let mut dst = abs_parent.join(format!("{}_{}.{}", stem, suffix, ext));
     let mut counter = 1u32;
     while fs::symlink_metadata(&dst).is_ok() {
-        dst = parent.join(format!("{}_{}_{}.{}", stem, suffix, counter, ext));
+        dst = abs_parent.join(format!("{}_{}_{}.{}", stem, suffix, counter, ext));
         counter = counter.saturating_add(1);
         if counter > 999 {
             return Err("Quá nhiều tệp trùng tên trong thư mục đích.".to_string());
         }
     }
 
-    let tmp_zip = parent.join(format!(".caramos-ooxml-{}.{}", std::process::id(), ext));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_zip = abs_parent.join(format!(
+        ".caramos-ooxml-{}-{}.{}",
+        std::process::id(),
+        stamp,
+        ext
+    ));
+    let _ = fs::remove_file(&tmp_zip);
     let zip_ok = Command::new("zip")
         .current_dir(stage.path())
         .args(["-qr", "--", &tmp_zip.to_string_lossy(), "."])

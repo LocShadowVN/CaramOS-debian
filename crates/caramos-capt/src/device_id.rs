@@ -125,7 +125,25 @@ pub fn match_ppd_for_device_id(records: &[PpdRecord], device_id: &str) -> MatchR
         let p_cmd = parsed.get("CMD").map(|s| s.to_ascii_lowercase());
 
         if q_mfg.is_some() && q_mfg == p_mfg && q_mdl.is_some() && q_mdl == p_mdl {
-            let status = if q_cmd.is_none() || p_cmd.is_none() || q_cmd == p_cmd {
+            let cmd_overlap = match (&q_cmd, &p_cmd) {
+                (None, _) | (_, None) => true,
+                (Some(qc), Some(pc)) => {
+                    let q_set: std::collections::BTreeSet<&str> = qc
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let p_set: std::collections::BTreeSet<&str> = pc
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    q_set.is_empty()
+                        || p_set.is_empty()
+                        || q_set.intersection(&p_set).next().is_some()
+                }
+            };
+            let status = if cmd_overlap {
                 MatchStatus::Exact
             } else {
                 MatchStatus::Close

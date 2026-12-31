@@ -235,7 +235,10 @@ fn parse_freeze_conf(raw: &str) -> FreezeConfig {
                     }
                 }
                 "PERSIST_HOMEWORK" => {
-                    cfg.persist_homework = matches!(v.trim(), "1" | "true" | "yes" | "on");
+                    cfg.persist_homework = matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    );
                 }
                 _ => {}
             }
@@ -558,11 +561,14 @@ fn apply_freeze_mode_privileged(
         let lower_conf = lower_mount.join("etc/caramos-freeze.conf");
         let lower_img = lower_mount.join("var/lib/caramos-freeze/scratch.img");
         let lower_is_disk_image = status.active_backend.as_deref() == Some("disk-image");
+        let actual_img_mismatch = fs::metadata(&lower_img)
+            .map(|m| m.len() != u64::from(valid_disk_gb).saturating_mul(1024 * 1024 * 1024))
+            .unwrap_or(true);
         if lower_is_disk_image
             && mode != FreezeMode::Thawed
             && backend == FreezeBackend::Disk
             && !status.scratch_partition_present
-            && valid_disk_gb != status.next_boot.disk_image_gb
+            && actual_img_mismatch
         {
             return Err(CaramDesktopError::CommandFailed {
                 action: "Đổi dung lượng scratch.img".to_string(),
@@ -1149,7 +1155,12 @@ fn parse_persist_homework_flag(args: &[String], default_val: bool) -> bool {
                 args.get(p.saturating_add(1)).map(String::as_str)
             }
         })
-        .map(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        })
         .unwrap_or(default_val)
 }
 
@@ -1426,5 +1437,28 @@ mod tests {
 
         let frozen = "overlay / overlay rw,lowerdir=/run/caramos-freeze/lower,upperdir=/run/caramos-freeze/upper_fs/upper 0 0\n";
         assert!(is_root_overlay_mounted(frozen));
+    }
+
+    #[test]
+    fn persist_homework_case_insensitive_150k_matrix() {
+        let truthy = [
+            "1", "true", "TRUE", "True", "yes", "YES", "on", "ON", " On ",
+        ];
+        let falsy = ["0", "false", "FALSE", "no", "NO", "off", "OFF", "", "maybe"];
+        for i in 0usize..150_000usize {
+            if i & 1 == 0 {
+                let v = truthy[i % truthy.len()];
+                let args = vec!["--persist-homework".to_string(), v.to_string()];
+                assert!(parse_persist_homework_flag(&args, false));
+                let cfg = parse_freeze_conf(&format!("MODE=frozen\nPERSIST_HOMEWORK={v}\n"));
+                assert!(cfg.persist_homework);
+            } else {
+                let v = falsy[i % falsy.len()];
+                let args = vec![format!("--persist-homework={v}")];
+                assert!(!parse_persist_homework_flag(&args, true));
+                let cfg = parse_freeze_conf(&format!("MODE=frozen\nPERSIST_HOMEWORK={v}\n"));
+                assert!(!cfg.persist_homework);
+            }
+        }
     }
 }

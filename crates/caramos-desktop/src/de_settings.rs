@@ -245,7 +245,8 @@ pub fn spawn_detached(bin: &str, args: &[&str]) {
 fn atomic_write_user_file(dest: &Path, content: &[u8]) -> Result<(), String> {
     let parent = dest
         .parent()
-        .ok_or_else(|| format!("Đường dẫn không hợp lệ: {}", dest.display()))?;
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|e| format!("Không tạo được '{}': {}", parent.display(), e))?;
     let mut tmp =
@@ -1497,7 +1498,7 @@ pub fn measure_reclaimable_space_in(home: &Path) -> ReclaimableSpace {
 /// Xóa an toàn bộ đệm ảnh thu nhỏ `~/.cache/thumbnails` (chỉ xóa tệp thường, không đi qua symlink).
 pub fn clean_thumbnails_cache_in(home: &Path) -> u64 {
     let thumb_dir = home.join(".cache/thumbnails");
-    if !thumb_dir.is_dir() {
+    if !fs::symlink_metadata(&thumb_dir).is_ok_and(|m| m.file_type().is_dir()) {
         return 0;
     }
     let mut freed = 0u64;

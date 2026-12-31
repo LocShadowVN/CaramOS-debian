@@ -514,7 +514,7 @@ impl CaptState {
                 "PAGE",
                 format!(
                     "begin: {}x{} px, paper {}x{}, size code {:02x}",
-                    ls.unwrap_or(0) * 8,
+                    usize::from(ls.unwrap_or(0)) * 8,
                     nl.unwrap_or(0),
                     pw.unwrap_or(0),
                     ph.unwrap_or(0),

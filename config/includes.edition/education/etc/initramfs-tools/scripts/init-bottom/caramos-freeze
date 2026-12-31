@@ -170,10 +170,19 @@ if ! mount -t overlay overlay \
 fi
 
 # Gắn bền vững thư mục Bài tập (~/Bai-tap) nếu giáo viên bật PERSIST_HOMEWORK=1
+# Chỉ gắn khi vùng chứa thực sự cho phép ghi:
+# - disk-partition: lưu trên phân vùng đệm CARAMOS_SCRATCH (/run/caramos-freeze/upper_fs/caramos-homework)
+# - disk-image: lưu trên lower đang gắn rw (/run/caramos-freeze/lower/var/lib/caramos-homework)
+# - tmpfs: KHÔNG bind-mount lower ro lên ~/Bai-tap để học sinh vẫn ghi tạm bình thường trong phiên
 if [ "$PERSIST_HOMEWORK" = "1" ]; then
-    HW_ROOT="/run/caramos-freeze/lower/var/lib/caramos-homework"
-    if [ "$LOWER_RO" = "0" ] || [ -d "$HW_ROOT" ]; then
-        if [ ! -d "$HW_ROOT" ] && [ "$LOWER_RO" = "0" ]; then
+    HW_ROOT=""
+    if [ "$ACTIVE_BACKEND" = "disk-partition" ]; then
+        HW_ROOT="/run/caramos-freeze/upper_fs/caramos-homework"
+    elif [ "$ACTIVE_BACKEND" = "disk-image" ] && [ "$LOWER_RO" = "0" ]; then
+        HW_ROOT="/run/caramos-freeze/lower/var/lib/caramos-homework"
+    fi
+    if [ -n "$HW_ROOT" ]; then
+        if [ ! -d "$HW_ROOT" ]; then
             mkdir -p "$HW_ROOT" 2>/dev/null || true
             chmod 1777 "$HW_ROOT" 2>/dev/null || true
         fi
@@ -186,7 +195,7 @@ if [ "$PERSIST_HOMEWORK" = "1" ]; then
                 esac
                 _hw_user="$HW_ROOT/$_user"
                 _dst="$_h/Bai-tap"
-                if [ ! -d "$_hw_user" ] && [ "$LOWER_RO" = "0" ]; then
+                if [ ! -d "$_hw_user" ]; then
                     mkdir -p "$_hw_user" 2>/dev/null || true
                     _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
                     [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_hw_user" 2>/dev/null || true

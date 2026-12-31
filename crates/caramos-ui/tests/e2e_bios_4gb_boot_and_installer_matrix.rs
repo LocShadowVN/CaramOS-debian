@@ -172,7 +172,7 @@ fn calamares_branding_qss_qml_and_ota_contract_e2e() -> Result<(), String> {
             "--assets-dir",
             &root.join("assets").to_string_lossy(),
             "--version-str",
-            "0.1.2-rc.2",
+            "0.1.2-rc.3",
             "--width",
             "1920",
             "--height",

@@ -578,14 +578,16 @@ fn validate_dns_list(raw: &str) -> Result<String, InstallError> {
 }
 
 fn ensure_disk_not_mounted(disk: &str) -> Result<(), InstallError> {
-    if let Ok(out) = run_checked("lsblk", &["-ln", "-o", "MOUNTPOINT", disk]) {
-        let busy = out.lines().map(str::trim).any(|m| !m.is_empty());
-        if busy {
-            return Err(InstallError::InvalidInput(format!(
-                "Ổ đĩa '{}' có phân vùng đang gắn (hoặc swap đang hoạt động). Hãy ngắt kết nối trước khi cài.",
-                disk
-            )));
-        }
+    let out = match run_checked("lsblk", &["-ln", "-o", "MOUNTPOINTS", disk]) {
+        Ok(s) => s,
+        Err(_) => run_checked("lsblk", &["-ln", "-o", "MOUNTPOINT", disk])?,
+    };
+    let busy = out.lines().map(str::trim).any(|m| !m.is_empty());
+    if busy {
+        return Err(InstallError::InvalidInput(format!(
+            "Ổ đĩa '{}' có phân vùng đang gắn (hoặc swap đang hoạt động). Hãy ngắt kết nối trước khi cài.",
+            disk
+        )));
     }
     Ok(())
 }
@@ -674,22 +676,53 @@ fn prompt_password() -> Result<String, InstallError> {
     Ok(p1)
 }
 
-fn detect_live_medium_disk() -> Option<String> {
-    let src = run_checked("findmnt", &["-no", "SOURCE", "/run/live/medium"]).ok()?;
-    let trimmed = src.trim();
-    if !trimmed.starts_with("/dev/") {
+fn derive_disk_from_partition(src: &str) -> Option<String> {
+    let trimmed = src
+        .trim()
+        .split_once('[')
+        .map(|(head, _)| head)
+        .unwrap_or_else(|| src.trim())
+        .trim();
+    let dev = trimmed.strip_prefix("/dev/")?;
+    if dev.is_empty() || dev.contains('/') {
         return None;
     }
-    let dev = trimmed.strip_prefix("/dev/")?;
-    if dev.starts_with("nvme") || dev.starts_with("mmcblk") {
-        let base = dev.rsplit_once('p').map(|(b, _)| b).unwrap_or(dev);
-        Some(format!("/dev/{}", base))
-    } else {
-        Some(format!(
-            "/dev/{}",
-            dev.trim_end_matches(|c: char| c.is_ascii_digit())
-        ))
+    if dev.starts_with("nvme")
+        || dev.starts_with("mmcblk")
+        || dev.starts_with("loop")
+        || dev.starts_with("nbd")
+        || dev.starts_with("md")
+    {
+        if let Some((base, part)) = dev.rsplit_once('p') {
+            if !base.is_empty() && !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(format!("/dev/{}", base));
+            }
+        }
+        return Some(format!("/dev/{}", dev));
     }
+    Some(format!(
+        "/dev/{}",
+        dev.trim_end_matches(|c: char| c.is_ascii_digit())
+    ))
+}
+
+fn detect_live_medium_disk() -> Option<String> {
+    let src = run_checked("findmnt", &["-no", "SOURCE", "/run/live/medium"]).ok()?;
+    let clean = src
+        .trim()
+        .split_once('[')
+        .map(|(head, _)| head)
+        .unwrap_or_else(|| src.trim())
+        .trim();
+    if !clean.starts_with("/dev/") {
+        return None;
+    }
+    if let Ok(pk) = run_checked("lsblk", &["-ndo", "PKNAME", clean]) {
+        if let Some(first) = pk.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(format!("/dev/{}", first));
+        }
+    }
+    derive_disk_from_partition(clean)
 }
 
 fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
@@ -703,7 +736,10 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
                 trimmed
             )));
         }
-        trimmed.to_string()
+        let canonical = fs::canonicalize(trimmed)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| trimmed.to_string());
+        canonical
     } else {
         let live_disk = detect_live_medium_disk();
         let lsblk_json = run_checked(
@@ -743,6 +779,7 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
 
     let hostname_raw = match cli.hostname {
         Some(ref h) => h.clone(),
+        None if cli.yes => "caramos-server".to_string(),
         None => {
             println!("\n=== [2/4] Định danh & Tài khoản quản trị ===");
             prompt_line("Hostname máy chủ", Some("caramos-server"))?
@@ -752,6 +789,7 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
 
     let username_raw = match cli.username {
         Some(ref u) => u.clone(),
+        None if cli.yes => "admin".to_string(),
         None => prompt_line("Tên tài khoản sudo", Some("admin"))?,
     };
     let username = validate_username(&username_raw)?;
@@ -795,6 +833,11 @@ fn build_install_plan(cli: &Cli) -> Result<InstallPlan, InstallError> {
         let cidr = validate_ipv4_cidr(&static_ip_raw)?;
         let gw = match cli.gateway {
             Some(ref g) => g.clone(),
+            None if cli.yes => {
+                return Err(InstallError::InvalidInput(
+                    "Cần truyền --gateway khi dùng --static-ip với --yes".to_string(),
+                ));
+            }
             None => prompt_line("Gateway IPv4", Some("192.168.1.1"))?,
         };
         if !validate_ipv4_addr(&gw) {
@@ -1037,20 +1080,22 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         }
     }
 
-    for (src, rel, rbind) in [
-        ("/dev", "dev", false),
-        ("/dev/pts", "dev/pts", false),
-        ("/proc", "proc", false),
-        ("/sys", "sys", true),
+    for (src, rel, rbind, make_rslave) in [
+        ("/dev", "dev", false, true),
+        ("/dev/pts", "dev/pts", false, false),
+        ("/proc", "proc", false, false),
+        ("/sys", "sys", true, true),
     ] {
         let mp = target.join(rel);
         let _ = fs::create_dir_all(&mp);
         let mp_s = mp.to_string_lossy().to_string();
         if rbind {
             guard.mount_and_track(&["--rbind", src, &mp_s], mp)?;
-            let _ = run_checked("mount", &["--make-rslave", &mp_s]);
         } else {
             guard.mount_and_track(&["--bind", src, &mp_s], mp)?;
+        }
+        if make_rslave {
+            run_checked("mount", &["--make-rslave", &mp_s])?;
         }
     }
     // Gắn tmpfs sạch cho /target/run (KHÔNG bind /run của máy Live để tránh chroot gọi systemctl lên host!)
@@ -1172,9 +1217,19 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
     }
 
     println!("▶ [5/5] Gỡ gói Live, cài Bootloader & hoàn tất hệ thống...");
-    let _ = run_checked(
-        "chroot",
-        &[
+    let policy_rc = target.join("usr/sbin/policy-rc.d");
+    let prev_policy_rc = fs::read(&policy_rc).ok();
+    let _ = fs::write(&policy_rc, b"#!/bin/sh\nexit 101\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&policy_rc, fs::Permissions::from_mode(0o755));
+    }
+    let _ = Command::new("chroot")
+        .env("PATH", SYS_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .env("LC_ALL", "C")
+        .args([
             "/target",
             "/usr/bin/apt-get",
             "purge",
@@ -1183,8 +1238,14 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
             "live-boot-initramfs-tools",
             "live-config",
             "live-config-systemd",
-        ],
-    );
+        ])
+        .stdin(Stdio::null())
+        .output();
+    if let Some(prev) = prev_policy_rc {
+        let _ = fs::write(&policy_rc, prev);
+    } else {
+        let _ = fs::remove_file(&policy_rc);
+    }
     let _ = run_checked("chroot", &["/target", "/usr/sbin/userdel", "-r", "user"]);
     let post_install_out = Command::new("chroot")
         .env("PATH", SYS_PATH)
@@ -1327,5 +1388,56 @@ mod tests {
         assert!(validate_dns_list("1.1.1.1,8.8.8.8").is_ok());
         assert!(validate_dns_list("1.1.1.256").is_err());
         assert!(validate_dns_list("").is_err());
+    }
+
+    #[test]
+    fn yes_static_ip_requires_gateway_and_250k_validators_matrix() {
+        let missing_gw = Cli {
+            dry_run: true,
+            disk: Some("/dev/vda".to_string()),
+            fs: RootFsKind::Ext4,
+            hostname: Some("srv-no-gw".to_string()),
+            username: Some("admin".to_string()),
+            ssh_key: None,
+            static_ip: Some("10.0.0.5/24".to_string()),
+            gateway: None,
+            dns: None,
+            yes: true,
+            password_stdin: false,
+        };
+        assert!(build_install_plan(&missing_gw).is_err());
+
+        assert_eq!(
+            derive_disk_from_partition("/dev/nbd0p1"),
+            Some("/dev/nbd0".to_string())
+        );
+        assert_eq!(
+            derive_disk_from_partition("/dev/md0p2"),
+            Some("/dev/md0".to_string())
+        );
+        assert_eq!(
+            derive_disk_from_partition("/dev/sda1[/iso]"),
+            Some("/dev/sda".to_string())
+        );
+        assert_eq!(derive_disk_from_partition("/dev/mapper/cryptroot"), None);
+
+        let disks = ["/dev/sda", "/dev/vda", "/dev/nvme0n1", "/dev/mmcblk0"];
+        let mut host = String::with_capacity(32);
+        let mut cidr = String::with_capacity(32);
+        for i in 0usize..250_000usize {
+            let d = disks[i % disks.len()];
+            let p = partition_path(d, ((i % 9) + 1) as u8);
+            assert!(p.starts_with(d));
+            use std::fmt::Write;
+            if i & 3 == 0 {
+                host.clear();
+                let _ = write!(&mut host, "node-{}", i % 999);
+                assert!(validate_hostname(&host).is_ok());
+            } else if i & 3 == 1 {
+                cidr.clear();
+                let _ = write!(&mut cidr, "10.0.{}.{}/24", (i >> 8) & 255, (i % 253) + 1);
+                assert!(validate_ipv4_cidr(&cidr).is_ok());
+            }
+        }
     }
 }

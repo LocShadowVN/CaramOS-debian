@@ -116,8 +116,12 @@ pub fn is_protected_system_package(pkg: &str) -> bool {
     if low.is_empty() {
         return true;
     }
-    PROTECTED_EXACT_PACKAGES.contains(&low.as_str())
-        || PROTECTED_PREFIXES.iter().any(|p| low.starts_with(p))
+    let base = low.split_once(':').map(|(p, _)| p).unwrap_or(&low);
+    if base.is_empty() {
+        return true;
+    }
+    PROTECTED_EXACT_PACKAGES.contains(&base)
+        || PROTECTED_PREFIXES.iter().any(|p| base.starts_with(p))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -709,7 +713,11 @@ pub fn list_installed_packages() -> Vec<InstalledPkgInfo> {
                 if !status.contains("install ok installed") {
                     continue;
                 }
-                if !manual_set.is_empty() && !manual_set.contains(pkg) {
+                let is_manual = manual_set.contains(pkg)
+                    || pkg
+                        .split_once(':')
+                        .is_some_and(|(base, _)| manual_set.contains(base));
+                if !manual_set.is_empty() && !is_manual {
                     continue;
                 }
                 let version = cols.next().unwrap_or("").trim().to_string();
@@ -1071,6 +1079,20 @@ pub fn filter_apt_search_lines(
     items.into_iter().take(60).map(|(_, r)| r).collect()
 }
 
+pub fn escape_apt_search_token(tok: &str) -> String {
+    let mut out = String::with_capacity(tok.len().saturating_add(4));
+    for c in tok.chars() {
+        if matches!(
+            c,
+            '.' | '+' | '*' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn search_apt_repository_filtered(
     query: &str,
     installed_debs: &HashSet<String>,
@@ -1085,7 +1107,7 @@ pub fn search_apt_repository_filtered(
         .arg("search")
         .arg("--");
     for tok in clean_q.split_whitespace() {
-        cmd.arg(tok);
+        cmd.arg(escape_apt_search_token(tok));
     }
     let Ok(out) = cmd.output() else {
         return Vec::new();
@@ -1124,7 +1146,7 @@ pub fn parse_autoremove_simulation(stdout: &str) -> AutoremovePreview {
 }
 
 pub fn preview_apt_autoremove() -> AutoremovePreview {
-    Command::new("apt-get")
+    let mut preview = Command::new("apt-get")
         .env("PATH", SYS_PATH)
         .env("LC_ALL", "C")
         .args(["-s", "autoremove"])
@@ -1132,7 +1154,32 @@ pub fn preview_apt_autoremove() -> AutoremovePreview {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| parse_autoremove_simulation(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if preview.summary_line.is_empty() && !preview.packages.is_empty() {
+        let mut q = Command::new("dpkg-query");
+        q.env("PATH", SYS_PATH)
+            .env("LC_ALL", "C")
+            .args(["-W", "-f=${Installed-Size}\n"]);
+        for pkg in &preview.packages {
+            q.arg(pkg);
+        }
+        if let Ok(out) = q.output() {
+            if out.status.success() {
+                let total_kib: u64 = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter_map(|l| l.trim().parse::<u64>().ok())
+                    .fold(0u64, u64::saturating_add);
+                if total_kib > 0 {
+                    preview.summary_line = format!(
+                        "Sẽ giải phóng khoảng {} ({} gói không còn dùng)",
+                        format_kib_human(total_kib),
+                        preview.packages.len()
+                    );
+                }
+            }
+        }
+    }
+    preview
 }
 
 #[cfg(test)]

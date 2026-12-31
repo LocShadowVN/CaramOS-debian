@@ -871,11 +871,21 @@ pub fn is_whole_disk_name(dev: &str) -> bool {
         return false;
     }
     if let Some(rest) = dev.strip_prefix("nvme") {
-        // nvme0n1 is whole disk; nvme0n1p1 is a partition
-        return !rest.contains('p') && rest.contains('n');
+        // nvme0n1 is whole disk; nvme0n1p1 is partition; nvme0c0n1 is multipath controller path
+        if rest.contains('c') || rest.contains('p') {
+            return false;
+        }
+        let Some((ctrl, ns)) = rest.split_once('n') else {
+            return false;
+        };
+        return !ctrl.is_empty()
+            && !ns.is_empty()
+            && ctrl.bytes().all(|b| b.is_ascii_digit())
+            && ns.bytes().all(|b| b.is_ascii_digit());
     }
     if let Some(rest) = dev.strip_prefix("mmcblk") {
-        return !rest.contains('p') && !rest.is_empty();
+        // Exclude mmcblk0p1, mmcblk0boot0, mmcblk0rpmb
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
     }
     if (dev.starts_with("sd")
         || dev.starts_with("vd")
@@ -1543,7 +1553,15 @@ pub fn set_startup_app_enabled(entry: &StartupAppEntry, enabled: bool) -> Result
     let dir = user_autostart_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục autostart: {}", e))?;
     let target = dir.join(&entry.file_name);
-    let source = if target.exists() {
+    let target_has_exec = fs::read_to_string(&target)
+        .map(|s| s.lines().any(|l| l.trim_start().starts_with("Exec=")))
+        .unwrap_or(false);
+    if enabled && entry.source_path != target && target.exists() && !target_has_exec {
+        fs::remove_file(&target)
+            .map_err(|e| format!("Không thể khôi phục tệp khởi động: {}", e))?;
+        return Ok(());
+    }
+    let source = if target.exists() && target_has_exec {
         &target
     } else {
         &entry.source_path
@@ -1656,9 +1674,17 @@ pub fn empty_user_trash() -> Result<u64, String> {
     let home =
         env::var("HOME").map_err(|_| "Không xác định được thư mục người dùng.".to_string())?;
     let base = PathBuf::from(home).join(".local/share/Trash");
-    let freed = dir_size_bounded(&base.join("files"), 8000);
+    let files_dir = base.join("files");
+    let freed = if fs::symlink_metadata(&files_dir).is_ok_and(|m| m.file_type().is_dir()) {
+        dir_size_bounded(&files_dir, 8000)
+    } else {
+        0
+    };
     for sub in ["files", "info"] {
         let dir = base.join(sub);
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+            continue;
+        }
         if let Ok(rd) = fs::read_dir(&dir) {
             for item in rd.flatten() {
                 let p = item.path();
@@ -1979,28 +2005,36 @@ fn collect_storage_mounts() -> Vec<StorageMount> {
     mounts
 }
 
+pub fn parse_smart_health_output(stdout: &str, exit_code: Option<i32>) -> Option<String> {
+    let upper = stdout.to_ascii_uppercase();
+    let explicit_fail = upper.contains("SMART OVERALL-HEALTH SELF-ASSESSMENT TEST RESULT: FAILED")
+        || upper.contains("SMART HEALTH STATUS: NOT OK");
+    let exit_disk_fail =
+        exit_code.is_some_and(|code| code >= 0 && (code & 8) != 0 && (code & 2) == 0);
+    if explicit_fail || exit_disk_fail {
+        Some("Cảnh báo lỗi SMART".to_string())
+    } else if exit_code == Some(0)
+        && (upper.contains("TEST RESULT: PASSED") || upper.contains("HEALTH STATUS: OK"))
+    {
+        Some("Tốt (SMART PASSED)".to_string())
+    } else {
+        None
+    }
+}
+
 fn probe_smart_summary(dev_name: &str) -> Option<String> {
     if !command_exists("smartctl") {
         return None;
     }
     let dev_path = format!("/dev/{}", dev_name);
     let out = Command::new("smartctl")
+        .env("LC_ALL", "C")
         .args(["-H", &dev_path])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    let txt = String::from_utf8_lossy(&out.stdout);
-    let upper = txt.to_ascii_uppercase();
-    if upper.contains("NOT OK") || upper.contains("FAILED") {
-        Some("Cảnh báo lỗi SMART".to_string())
-    } else if out.status.success()
-        && (upper.contains("PASSED") || upper.contains("HEALTH STATUS: OK"))
-    {
-        Some("Tốt (SMART PASSED)".to_string())
-    } else {
-        None
-    }
+    parse_smart_health_output(&String::from_utf8_lossy(&out.stdout), out.status.code())
 }
 
 fn read_interface_ipv4(iface: &str) -> String {

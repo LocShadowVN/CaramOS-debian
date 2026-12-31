@@ -89,10 +89,11 @@ impl VirtualUsbDevice {
                     _ => return None,
                 };
                 let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let mut d = Vec::with_capacity(2 + utf16.len());
-                d.push((2 + utf16.len()).min(255) as u8);
+                let max_utf16 = utf16.len().min(252) & !1;
+                let mut d = Vec::with_capacity(2 + max_utf16);
+                d.push((2 + max_utf16) as u8);
                 d.push(3);
-                d.extend_from_slice(&utf16[..utf16.len().min(253)]);
+                d.extend_from_slice(&utf16[..max_utf16]);
                 Some(d)
             }
             6 => {
@@ -260,7 +261,53 @@ impl VirtualUsbDevice {
                 stream.write_all(&rep)?;
                 self.capt.inbuf.clear();
                 self.capt.outq.clear();
-                self.run_urbs(stream, stop, log_path)?;
+                self.run_urbs(stream, stop, log_path, &mut self.capt.logs.len())?;
+            } else {
+                rep.extend_from_slice(&1u32.to_be_bytes());
+                stream.write_all(&rep)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_connection_with_cursor(
+        &mut self,
+        stream: &mut TcpStream,
+        stop: &AtomicBool,
+        log_path: Option<&Path>,
+        flushed: &mut usize,
+    ) -> io::Result<()> {
+        let mut hdr = [0u8; 8];
+        if stream.read_exact(&mut hdr).is_err() {
+            return Ok(());
+        }
+        let code = u16::from_be_bytes([hdr[2], hdr[3]]);
+        if code == OP_REQ_DEVLIST {
+            let mut rep = Vec::with_capacity(12 + 312 + 4);
+            rep.extend_from_slice(&USBIP_VERSION.to_be_bytes());
+            rep.extend_from_slice(&OP_REP_DEVLIST.to_be_bytes());
+            rep.extend_from_slice(&0u32.to_be_bytes());
+            rep.extend_from_slice(&1u32.to_be_bytes());
+            rep.extend_from_slice(&self.usbip_device_record());
+            rep.extend_from_slice(&[7, 1, 2, 0]);
+            stream.write_all(&rep)?;
+        } else if code == OP_REQ_IMPORT {
+            let mut busid_buf = [0u8; 32];
+            stream.read_exact(&mut busid_buf)?;
+            let requested = String::from_utf8_lossy(
+                &busid_buf[..busid_buf.iter().position(|&b| b == 0).unwrap_or(32)],
+            )
+            .to_string();
+            let mut rep = Vec::with_capacity(8 + 312);
+            rep.extend_from_slice(&USBIP_VERSION.to_be_bytes());
+            rep.extend_from_slice(&OP_REP_IMPORT.to_be_bytes());
+            if requested == self.capt.config.busid {
+                rep.extend_from_slice(&0u32.to_be_bytes());
+                rep.extend_from_slice(&self.usbip_device_record());
+                stream.write_all(&rep)?;
+                self.capt.inbuf.clear();
+                self.capt.outq.clear();
+                self.run_urbs(stream, stop, log_path, flushed)?;
             } else {
                 rep.extend_from_slice(&1u32.to_be_bytes());
                 stream.write_all(&rep)?;
@@ -274,11 +321,11 @@ impl VirtualUsbDevice {
         stream: &mut TcpStream,
         stop: &AtomicBool,
         log_path: Option<&Path>,
+        flushed: &mut usize,
     ) -> io::Result<()> {
         const MAX_URB_LEN: usize = 16 * 1024 * 1024;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
         let mut pending: VecDeque<(u32, usize)> = VecDeque::new();
-        let mut flushed = self.capt.logs.len();
         self.capt.log("USB", "attached");
 
         while !stop.load(Ordering::Relaxed) {
@@ -312,14 +359,13 @@ impl VirtualUsbDevice {
                                 let mut setup = [0u8; 8];
                                 setup.copy_from_slice(&hdr[40..48]);
                                 let (st, resp) = self.control(&setup);
-                                let actual = if direction != 0 {
-                                    resp.len() as i32
-                                } else if st == 0 {
-                                    data.len() as i32
+                                if direction != 0 {
+                                    let n = resp.len().min(length);
+                                    write_ret_submit(stream, seq, st, n as i32, &resp[..n])?;
                                 } else {
-                                    0
-                                };
-                                write_ret_submit(stream, seq, st, actual, &resp)?;
+                                    let actual = if st == 0 { data.len() as i32 } else { 0 };
+                                    write_ret_submit(stream, seq, st, actual, &[])?;
+                                }
                             } else if direction == 0 {
                                 self.capt.feed(&data);
                                 write_ret_submit(stream, seq, 0, data.len() as i32, &[])?;
@@ -359,19 +405,19 @@ impl VirtualUsbDevice {
                 }
             }
             if let Some(lp) = log_path {
-                while flushed < self.capt.logs.len() {
-                    CaptState::persist_log_line(lp, &self.capt.logs[flushed]);
-                    flushed += 1;
+                while *flushed < self.capt.logs.len() {
+                    CaptState::persist_log_line(lp, &self.capt.logs[*flushed]);
+                    *flushed += 1;
                 }
             }
         }
+        self.capt.log("USB", "detached");
         if let Some(lp) = log_path {
-            while flushed < self.capt.logs.len() {
-                CaptState::persist_log_line(lp, &self.capt.logs[flushed]);
-                flushed += 1;
+            while *flushed < self.capt.logs.len() {
+                CaptState::persist_log_line(lp, &self.capt.logs[*flushed]);
+                *flushed += 1;
             }
         }
-        self.capt.log("USB", "detached");
         Ok(())
     }
 }
@@ -469,7 +515,8 @@ pub fn serve_loop(
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
-                let _ = dev.handle_connection(&mut stream, &stop, log_path);
+                let _ =
+                    dev.handle_connection_with_cursor(&mut stream, &stop, log_path, &mut flushed);
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
