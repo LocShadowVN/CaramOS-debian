@@ -108,6 +108,9 @@ fn validate_gvariant_literal(val: &str) -> Result<(), String> {
     if val.starts_with('(') && val.ends_with(')') {
         return Ok(());
     }
+    if val.starts_with('{') && val.ends_with('}') && val.contains(':') {
+        return Ok(());
+    }
     Err(format!("Giá trị GVariant không hợp lệ: {val}"))
 }
 

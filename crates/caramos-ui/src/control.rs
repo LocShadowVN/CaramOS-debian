@@ -1157,14 +1157,32 @@ pub(crate) fn patch_gdm3_conf_for_live_with_wayland(raw: &str, wayland_enable: b
     format!("{}\n", out.join("\n"))
 }
 
+fn split_ini_kv(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+        return None;
+    }
+    let (k, v) = trimmed.split_once('=')?;
+    Some((k.trim().to_string(), v.trim().to_string()))
+}
+
 pub(crate) fn clean_gdm3_conf_post_install(raw: &str) -> String {
+    let has_live_autologin = raw
+        .lines()
+        .filter_map(split_ini_kv)
+        .any(|(k, v)| k.eq_ignore_ascii_case("AutomaticLogin") && v == "user");
     let mut out = Vec::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case("AutomaticLoginEnable=True")
-            || trimmed == "AutomaticLogin=user"
-        {
-            continue;
+        if let Some((k, v)) = split_ini_kv(line) {
+            if k.eq_ignore_ascii_case("AutomaticLogin") && v == "user" {
+                continue;
+            }
+            if has_live_autologin
+                && k.eq_ignore_ascii_case("AutomaticLoginEnable")
+                && v.eq_ignore_ascii_case("true")
+            {
+                continue;
+            }
         }
         out.push(line);
     }
@@ -1172,11 +1190,19 @@ pub(crate) fn clean_gdm3_conf_post_install(raw: &str) -> String {
 }
 
 pub(crate) fn clean_lightdm_conf_post_install(raw: &str) -> String {
+    let has_live_autologin = raw
+        .lines()
+        .filter_map(split_ini_kv)
+        .any(|(k, v)| k == "autologin-user" && v == "user");
     let mut out = Vec::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed == "autologin-user=user" || trimmed == "autologin-user-timeout=0" {
-            continue;
+        if let Some((k, v)) = split_ini_kv(line) {
+            if k == "autologin-user" && v == "user" {
+                continue;
+            }
+            if has_live_autologin && k == "autologin-user-timeout" && v == "0" {
+                continue;
+            }
         }
         out.push(line);
     }
@@ -1352,12 +1378,24 @@ polkit.addRule(function(action, subject) {
             }
         }
         "server" => {
+            if !Path::new("/etc/ssh/ssh_host_ed25519_key").is_file()
+                && Path::new("/usr/bin/ssh-keygen").is_file()
+            {
+                let _ = run_quiet("/usr/bin/ssh-keygen", &["-A"]);
+            }
             let getty_dropin = "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin user --noclear %I $TERM\n";
             atomic_write_bytes(
                 Path::new("/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf"),
                 getty_dropin.as_bytes(),
             )?;
-            // Nạp lại cấu hình systemd ngay để getty@tty1.service nhận drop-in autologin trong lần boot đầu tiên
+            let serial_dropin = "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin user --keep-baud 115200,57600,38400,9600 - %I $TERM\n";
+            let _ = atomic_write_bytes(
+                Path::new(
+                    "/etc/systemd/system/serial-getty@ttyS0.service.d/caramos-live-autologin.conf",
+                ),
+                serial_dropin.as_bytes(),
+            );
+            // Nạp lại cấu hình systemd ngay để getty@tty1 và serial-getty@ttyS0 nhận drop-in autologin trong lần boot đầu tiên
             let _ = run_quiet("systemctl", &["daemon-reload"]);
         }
         _ => {
@@ -1848,8 +1886,14 @@ fn ensure_installed_users_sudo_and_sudoers() {
 }
 
 pub fn run_post_install() -> Result<(), CaramUiError> {
+    let edition_id = fs::read_to_string("/etc/caramos-edition")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     let _ = run_quiet("systemd-sysusers", &[]);
-    run_ensure_lotus_users()?;
+    if edition_id != "server" {
+        run_ensure_lotus_users()?;
+    }
     ensure_installed_users_sudo_and_sudoers();
 
     if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
@@ -1892,6 +1936,7 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         "/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf",
         "/etc/systemd/system/gdm3.service.d/10-caramos-live-order.conf",
         "/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf",
+        "/etc/systemd/system/serial-getty@ttyS0.service.d/caramos-live-autologin.conf",
         "/etc/environment.d/60-caramos-live-graphics.conf",
     ] {
         let _ = fs::remove_file(live_artifact);
@@ -1971,16 +2016,39 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
     }
 
     // Kích hoạt tự động Đóng băng ổ cứng + Kho Bài tập khi máy học sinh cài từ PXE có cờ `caramos.lab.autofreeze=1`
-    let edition_id = fs::read_to_string("/etc/caramos-edition")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     if edition_id == "education"
         && cmdline
             .split_whitespace()
             .any(|tok| tok == "caramos.lab.autofreeze=1")
     {
+        let scratch_dir = Path::new("/var/lib/caramos-freeze");
+        let scratch_img = scratch_dir.join("scratch.img");
+        let _ = fs::create_dir_all(scratch_dir);
+        if !scratch_img.is_file() {
+            let target_bytes: u64 = 4_u64 * 1024 * 1024 * 1024;
+            let free_kib = cmd_stdout("df", &["-k", "--output=avail", "/var/lib/caramos-freeze"])
+                .and_then(|s| s.lines().nth(1)?.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if free_kib >= 5 * 1024 * 1024 {
+                if let Ok(f) = fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&scratch_img)
+                {
+                    if f.set_len(target_bytes).is_ok() {
+                        drop(f);
+                        let img_s = scratch_img.to_string_lossy().to_string();
+                        if !run_quiet("mke2fs", &["-t", "ext4", "-F", "-q", &img_s]) {
+                            let _ = fs::remove_file(&scratch_img);
+                        }
+                    } else {
+                        let _ = fs::remove_file(&scratch_img);
+                    }
+                }
+            }
+        }
         let freeze_cfg = "MODE=frozen\nBACKEND=disk\nTMPFS_SIZE=50%\nDISK_IMAGE_GB=4\nSCRATCH_LABEL=CARAMOS_SCRATCH\nPERSIST_HOMEWORK=1\n";
         let _ = atomic_write_bytes(Path::new("/etc/caramos-freeze.conf"), freeze_cfg.as_bytes());
     }

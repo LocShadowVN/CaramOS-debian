@@ -33,7 +33,7 @@ Thay đường dẫn `ISO=` bằng nơi bạn tải tệp `.iso`:
 
 ```bash
 cd ~/qemu-caramos
-ISO="$HOME/Downloads/CaramOS-0.1.2-testing.2-desktop-debian-trixie-amd64.iso"
+ISO="$HOME/Downloads/CaramOS-<phiên-bản>-desktop-debian-trixie-amd64.iso"
 
 qemu-system-x86_64 \
   -name "CaramOS Desktop" \
@@ -67,7 +67,7 @@ qemu-system-x86_64 \
 cd ~/qemu-caramos
 qemu-img create -f qcow2 caramos-edu.qcow2 25G
 cp /usr/share/OVMF/OVMF_VARS_4M.fd ./OVMF_VARS_edu.fd
-ISO="$HOME/Downloads/CaramOS-0.1.2-testing.2-education-debian-trixie-amd64.iso"
+ISO="$HOME/Downloads/CaramOS-<phiên-bản>-education-debian-trixie-amd64.iso"
 
 qemu-system-x86_64 \
   -name "CaramOS Education (2GB)" \
@@ -96,7 +96,7 @@ Chuyển tiếp sẵn cổng `2222 → 22` (SSH) và `9090 → 9090` (Cockpit We
 cd ~/qemu-caramos
 qemu-img create -f qcow2 caramos-server.qcow2 20G
 cp /usr/share/OVMF/OVMF_VARS_4M.fd ./OVMF_VARS_server.fd
-ISO="$HOME/Downloads/CaramOS-0.1.2-testing.2-server-debian-trixie-amd64.iso"
+ISO="$HOME/Downloads/CaramOS-<phiên-bản>-server-debian-trixie-amd64.iso"
 
 qemu-system-x86_64 \
   -name "CaramOS Server" \

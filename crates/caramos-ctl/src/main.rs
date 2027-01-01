@@ -1936,7 +1936,7 @@ fn configure_calamares_post_install(rootfs: &Path, version: &str) -> Result<(), 
 dontChroot: false
 timeout: 180
 script:
-  - "-/usr/local/bin/caramos-ui post-install"
+  - "/usr/local/bin/caramos-ui post-install"
 "##;
     atomic_write_file(
         &rootfs.join("etc/calamares/modules/shellprocess-caramos.conf"),
@@ -2489,6 +2489,7 @@ impl IsoBuildPipeline {
                     "caramos-lotus-users.service",
                 ],
                 Edition::Server => &[
+                    "systemd-resolved.service",
                     "ssh.service",
                     "ufw.service",
                     "fail2ban.service",
@@ -2556,6 +2557,7 @@ impl IsoBuildPipeline {
                 for rel in [
                     "etc/lightdm",
                     "etc/gdm3",
+                    "etc/default/grub.d/60-caramos.cfg",
                     "etc/plymouth",
                     "etc/dconf",
                     "etc/calamares",
@@ -2766,8 +2768,8 @@ Caramos_Live_User
 Description=CaramOS Live User & Autologin Setup
 ConditionKernelCommandLine=boot=live
 DefaultDependencies=no
-After=local-fs.target systemd-remount-fs.service systemd-sysusers.service live-config.service
-Before=accounts-daemon.service systemd-user-sessions.service display-manager.service gdm3.service lightdm.service getty@tty1.service
+After=local-fs.target systemd-remount-fs.service systemd-sysusers.service systemd-udev-trigger.service live-config.service
+Before=accounts-daemon.service systemd-user-sessions.service display-manager.service gdm3.service lightdm.service ssh.service getty@tty1.service serial-getty@ttyS0.service
 Wants=local-fs.target
 
 [Service]
@@ -2886,11 +2888,7 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
         atomic_write_file(&etc.join("timezone"), b"Asia/Ho_Chi_Minh\n")?;
         if self.config.edition.is_graphical() {
             atomic_write_file(&etc.join("skel/.xinputrc"), b"run_im fcitx5\n")?;
-            let im_env: &[u8] = if self.config.edition == Edition::Desktop {
-                b"QT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n"
-            } else {
-                b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n"
-            };
+            let im_env: &[u8] = b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n";
             atomic_write_file(&etc.join("environment.d/60-fcitx5.conf"), im_env)?;
         }
         Ok(())
@@ -3170,9 +3168,9 @@ volumes-visible=false
         let output_iso = self.config.effective_output_iso();
         let squashfs_path = live_dir.join("filesystem.squashfs");
         let base_cmdline = if self.config.edition.is_graphical() {
-            "boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us quiet splash"
+            "boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us console=ttyS0,115200n8 console=tty0 quiet splash"
         } else {
-            "boot=live components username=user hostname=caramos-server locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us"
+            "boot=live components username=user hostname=caramos-server locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us console=ttyS0,115200n8 console=tty0"
         };
         let compat_cmdline = format!(
             "{} nomodeset",

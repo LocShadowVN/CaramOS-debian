@@ -6,8 +6,8 @@ PPA ?= ppa:vietnamlinuxfamily/caram-os
 GPG_KEY ?= ledungb11@gmail.com
 BUILD_IMAGE ?= debian:trixie
 
-# Upstream captdriver, pinned by commit: changes upstream reach CaramOS only through make bump
-# (README, "Bảo trì"). git archive + gzip -n give the same bytes on every run; the checksum checks that,
+# Upstream captdriver, pinned by commit: changes upstream reach CaramOS only through make bump.
+# git archive + gzip -n give the same bytes on every run; the checksum checks that,
 # because Launchpad refuses an orig tarball that differs from the one it already has for this version.
 UPSTREAM_URL := https://github.com/mounaiban/captdriver.git
 UPSTREAM_BRANCH := 0.2.1-pr

@@ -566,6 +566,10 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
 
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new("Kiểm tra driver", "CaramOS")));
+    let doctor_btn = gtk4::Button::with_label("Doctor");
+    doctor_btn.set_tooltip_text(Some(
+        "Chẩn đoán nhanh sức khỏe hệ thống (caramos-ui doctor)",
+    ));
     let rescan_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     rescan_btn.set_tooltip_text(Some("Quét lại phần cứng"));
     let save_btn = gtk4::Button::from_icon_name("document-save-symbolic");
@@ -576,6 +580,7 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
     header.pack_end(&rescan_btn);
     header.pack_end(&save_btn);
     header.pack_end(&copy_btn);
+    header.pack_end(&doctor_btn);
     root.append(&header);
 
     let stack = gtk4::Stack::new();
@@ -888,6 +893,58 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
     });
     *scan_slot.borrow_mut() = Some(Rc::clone(&trigger_scan));
 
+    {
+        let win_doc = window.clone();
+        let toast_doc = toast_overlay.clone();
+        doctor_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<String>(1);
+            std::thread::spawn(move || {
+                let out = std::process::Command::new("/usr/local/bin/caramos-ui")
+                    .arg("doctor")
+                    .output()
+                    .map(|o| {
+                        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                        if s.is_empty() {
+                            String::from_utf8_lossy(&o.stderr).trim().to_string()
+                        } else {
+                            s
+                        }
+                    })
+                    .unwrap_or_else(|e| format!("Không chạy được `caramos-ui doctor`: {}", e));
+                let _ = tx.send_blocking(out);
+            });
+            let btn_done = btn.clone();
+            let win_d = win_doc.clone();
+            let toast_d = toast_doc.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(report) = rx.recv().await {
+                    let dlg = adw::MessageDialog::new(
+                        Some(&win_d),
+                        Some("Chẩn đoán sức khỏe CaramOS (Doctor)"),
+                        Some(&report),
+                    );
+                    dlg.add_response("copy", "Sao chép");
+                    dlg.add_response("close", "Đóng");
+                    dlg.set_default_response(Some("close"));
+                    let rep_copy = report.clone();
+                    let toast_c = toast_d.clone();
+                    dlg.connect_response(None, move |_, resp| {
+                        if resp == "copy" {
+                            if let Some(display) = gtk4::gdk::Display::default() {
+                                display.clipboard().set_text(&rep_copy);
+                                toast_c.add_toast(adw::Toast::new(
+                                    "Đã sao chép kết quả CaramOS Doctor",
+                                ));
+                            }
+                        }
+                    });
+                    dlg.present();
+                }
+                btn_done.set_sensitive(true);
+            });
+        });
+    }
     {
         let scan = Rc::clone(&trigger_scan);
         rescan_btn.connect_clicked(move |_| scan());

@@ -1,6 +1,6 @@
 # Wiki CaramOS Debian Edition (Debian 13 Trixie · 100% Rust)
 
-Chào mừng bạn đến với tài liệu hướng dẫn chính thức của **CaramOS Debian Edition** — hệ điều hành Linux tiếng Việt mã nguồn mở (GPL-3.0) kế thừa giao diện thân thiện của **CaramOS gốc (Vietnam Linux Family)**, phát triển trên nền **Debian 13 (Trixie)** với toàn bộ 12 công cụ hệ thống viết **100% bằng Rust** (`#![forbid(unsafe_code)]`).
+Chào mừng bạn đến với tài liệu hướng dẫn chính thức của **CaramOS Debian Edition** — hệ điều hành Linux tiếng Việt mã nguồn mở (GPL-3.0) kế thừa giao diện thân thiện của **CaramOS gốc (Vietnam Linux Family)**, phát triển trên nền **Debian 13 (Trixie)** với toàn bộ công cụ hệ thống viết **100% bằng Rust** (`#![forbid(unsafe_code)]`).
 
 > **Lưu ý kênh Testing:** Các bản phát hành hiện tại thuộc kênh **Thử nghiệm (Testing / Pre-release)** để kiểm thử và tinh chỉnh giao diện GNOME 48, công cụ phòng máy và máy chủ. Nên trải nghiệm trước trên Live USB hoặc máy ảo QEMU/VirtualBox và gửi góp ý trực tiếp qua nút **?** trên thanh tác vụ hoặc [Cổng Báo lỗi CaramOS](https://caramos-report.pages.dev).
 

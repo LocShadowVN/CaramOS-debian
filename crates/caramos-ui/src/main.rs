@@ -11,6 +11,7 @@
 )]
 
 mod control;
+mod doctor;
 mod graphics_env;
 mod indexer;
 mod memory;
@@ -184,6 +185,16 @@ enum Commands {
         limit: usize,
         #[arg(long)]
         index_path: Option<PathBuf>,
+    },
+    /// Kiểm tra sức khỏe hệ thống 1 chạm dùng chung 3 phiên bản (Desktop / Education / Server)
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sao lưu & khôi phục cấu hình CaramOS trước khi cập nhật OTA hoặc tùy biến sâu
+    Snapshot {
+        #[command(subcommand)]
+        action: doctor::SnapshotAction,
     },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
@@ -1605,13 +1616,18 @@ fn run_autostart_dispatch(target: &str, delay_secs: u64) -> Result<(), CaramUiEr
     if theme_apply::is_live_session() {
         return Ok(());
     }
-    if target == "first-boot-guide" {
+    if target == "first-boot-guide" || target == "first-run" {
         let cfg_home = env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
         if let Some(base) = cfg_home {
-            if base.join("caramos/first-boot-guide-done").exists() {
+            let marker = if target == "first-run" {
+                "caramos/app-center-first-boot-done"
+            } else {
+                "caramos/first-boot-guide-done"
+            };
+            if base.join(marker).exists() {
                 return Ok(());
             }
         }
@@ -1619,6 +1635,7 @@ fn run_autostart_dispatch(target: &str, delay_secs: u64) -> Result<(), CaramUiEr
     let (bin, arg): (&str, &str) = match target {
         "driver-check" => ("/usr/local/bin/caramos-driver-check", "--autostart"),
         "first-boot-guide" => ("/usr/local/bin/caramos-help", "--first-boot-guide"),
+        "first-run" => ("/usr/local/bin/caramos-app-center", "--first-run"),
         "update-notifier" => ("/usr/local/bin/caramos-update-center", "--auto-check"),
         other => {
             return Err(CaramUiError::InvalidArgs(format!(
@@ -1737,6 +1754,8 @@ fn main() -> ExitCode {
             limit,
             index_path,
         } => indexer::run_index_search(&query, json, limit, index_path.as_deref()),
+        Commands::Doctor { json } => doctor::run_doctor_command(json),
+        Commands::Snapshot { action } => doctor::run_snapshot_command(action),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

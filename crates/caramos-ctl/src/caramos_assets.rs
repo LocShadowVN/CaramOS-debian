@@ -675,7 +675,7 @@ geoip:
 efiSystemPartition: "/boot/efi"
 efiSystemPartitionSize: 512M
 defaultFileSystemType: "ext4"
-availableFileSystemTypes: ["ext4", "btrfs", "xfs"]
+availableFileSystemTypes: ["ext4", "btrfs"]
 drawNestedPartitions: false
 alwaysShowPartitionLabels: true
 allowManualPartitioning: true

@@ -534,14 +534,18 @@ fn render_nm_static_profile(net: &StaticNetConfig) -> String {
         gw = net.gateway,
     );
     if !valid_dns.is_empty() {
-        ipv4_block.push_str(&format!("dns={};\n", valid_dns.join(";")));
+        ipv4_block.push_str(&format!(
+            "dns={};\nignore-auto-dns=true\n",
+            valid_dns.join(";")
+        ));
     }
     format!(
         "[connection]\n\
          id=caramos-static\n\
          uuid={uuid}\n\
          type=ethernet\n\
-         autoconnect=true\n\n\
+         autoconnect=true\n\
+         autoconnect-priority=100\n\n\
          {ipv4}\n\
          [ipv6]\n\
          method=auto\n",
@@ -1225,7 +1229,7 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&policy_rc, fs::Permissions::from_mode(0o755));
     }
-    let _ = Command::new("chroot")
+    match Command::new("chroot")
         .env("PATH", SYS_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("LC_ALL", "C")
@@ -1240,7 +1244,38 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
             "live-config-systemd",
         ])
         .stdin(Stdio::null())
-        .output();
+        .output()
+    {
+        Ok(out) if !out.status.success() => {
+            eprintln!(
+                "[caramos-server-install] Cảnh báo: apt-get purge gói live thoát mã {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Err(e) => {
+            eprintln!(
+                "[caramos-server-install] Cảnh báo: không chạy được apt-get purge gói live: {e}"
+            );
+        }
+        _ => {}
+    }
+    if target.join("usr/sbin/update-initramfs").is_file() {
+        if let Ok(initrd_out) = Command::new("chroot")
+            .env("PATH", SYS_PATH)
+            .args(["/target", "/usr/sbin/update-initramfs", "-u"])
+            .stdin(Stdio::null())
+            .output()
+        {
+            if !initrd_out.status.success() {
+                eprintln!(
+                    "[caramos-server-install] Cảnh báo: update-initramfs -u thoát mã {:?}: {}",
+                    initrd_out.status.code(),
+                    String::from_utf8_lossy(&initrd_out.stderr).trim()
+                );
+            }
+        }
+    }
     if let Some(prev) = prev_policy_rc {
         let _ = fs::write(&policy_rc, prev);
     } else {

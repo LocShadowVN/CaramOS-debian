@@ -33,6 +33,9 @@ center-new-windows=true
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'us')]
 
+[org/gnome/settings-daemon/plugins/xsettings]
+overrides={'Gtk/IMModule': <'fcitx'>}
+
 [org/gnome/settings-daemon/plugins/media-keys]
 screensaver=['<Super>l']
 home=['<Super>e']

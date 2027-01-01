@@ -572,12 +572,36 @@ fn atomic_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn copy_dir_files_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Tạo '{}': {}", dst.display(), e))?;
+    let rd = fs::read_dir(src).map_err(|e| format!("Đọc '{}': {}", src.display(), e))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if let Ok(meta) = fs::symlink_metadata(&p) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                copy_dir_files_recursive(&p, &target)?;
+            } else if meta.is_file() {
+                fs::copy(&p, &target).map_err(|e| format!("Sao lưu '{}': {}", p.display(), e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn backup_current_caramos_files() -> Result<(), String> {
     let backup = Path::new(OTA_BACKUP_DIR);
     let staging = Path::new("/var/lib/caramos/ota-backup/latest.new");
     let _ = fs::remove_dir_all(staging);
     let bin_bkp = staging.join("usr/local/bin");
     let etc_bkp = staging.join("etc");
+    let ota_sys_bkp = staging.join("usr/share/caramos/ota-sys");
     fs::create_dir_all(&bin_bkp).map_err(|e| e.to_string())?;
     fs::create_dir_all(&etc_bkp).map_err(|e| e.to_string())?;
     if let Ok(rd) = fs::read_dir("/usr/local/bin") {
@@ -599,6 +623,11 @@ fn backup_current_caramos_files() -> Result<(), String> {
                 return Err(format!("Sao lưu '{}': {}", meta, e));
             }
         }
+    }
+    if let Err(e) = copy_dir_files_recursive(Path::new("/usr/share/caramos/ota-sys"), &ota_sys_bkp)
+    {
+        let _ = fs::remove_dir_all(staging);
+        return Err(e);
     }
     let old = Path::new("/var/lib/caramos/ota-backup/latest.old");
     let _ = fs::remove_dir_all(old);
@@ -651,7 +680,13 @@ fn run_ota(action: OtaAction) -> ExitCode {
                     let _ = fs::copy(&src, Path::new("/etc").join(meta));
                 }
             }
+            let src_ota_sys = backup.join("usr/share/caramos/ota-sys");
+            if src_ota_sys.is_dir() {
+                let _ =
+                    copy_dir_files_recursive(&src_ota_sys, Path::new("/usr/share/caramos/ota-sys"));
+            }
             let _ = run_inherit("/usr/local/bin/caramos-ui", &["sync-ota-sys"]);
+            let _ = run_inherit("systemctl", &["daemon-reload"]);
             println!("✔ Đã hoàn tác bản CaramOS Server trước đó.");
             ExitCode::SUCCESS
         }
@@ -764,6 +799,10 @@ fn run_ota(action: OtaAction) -> ExitCode {
             {
                 return ExitCode::FAILURE;
             }
+            let _ = run_inherit(
+                "/usr/local/bin/caramos-ui",
+                &["snapshot", "create", "--label", "pre-ota"],
+            );
             if let Err(e) = backup_current_caramos_files() {
                 eprintln!("[caramos-server] Không sao lưu được bản hiện tại: {}", e);
                 return ExitCode::FAILURE;
@@ -784,6 +823,7 @@ fn run_ota(action: OtaAction) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let _ = run_inherit("/usr/local/bin/caramos-ui", &["sync-ota-sys"]);
+            let _ = run_inherit("systemctl", &["daemon-reload"]);
             println!("✔ Đã cập nhật CaramOS Server lên {}. Dùng `sudo caramos-server ota rollback` nếu cần hoàn tác.", rel.tag_name);
             ExitCode::SUCCESS
         }
@@ -967,6 +1007,11 @@ fn collect_audit_inputs() -> ServerAuditInputs {
 }
 
 fn run_audit(json: bool, fix: bool) -> ExitCode {
+    if !is_euid_root() && !json && !fix {
+        eprintln!(
+            "[caramos-server] Lưu ý: chạy không có quyền root (sudo) nên kiểm tra `sshd -T` và `ufw status` có thể báo thiếu chính xác. Khuyên dùng `sudo caramos-server audit`."
+        );
+    }
     if fix {
         if !is_euid_root() {
             eprintln!("[caramos-server] Cần quyền root (sudo) để chạy `audit --fix`.");

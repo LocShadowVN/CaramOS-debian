@@ -18,7 +18,7 @@
 
 > [!NOTE]
 > **Trạng thái hiện tại: Đang trong giai đoạn thử nghiệm (Testing / Pre-release).**
-> Giao diện **GNOME 48 Wayland** và các công cụ hệ thống vẫn đang được rà soát, sửa lỗi và hoàn thiện (các bản phát hành `v0.1.0` và `v0.1.1` đã được chuyển về kênh **Testing / Pre-release**, không gắn nhãn ổn định). Khuyên dùng trên **máy ảo (QEMU/VirtualBox)** hoặc **Live USB**; chưa khuyến nghị cài làm hệ điều hành chính. Nếu cần bản ổn định để dùng hằng ngày, hãy chọn **CaramOS gốc (VNLF)**.
+> Giao diện **GNOME 48 Wayland**, **XFCE Education**, **Server** và các công cụ hệ thống vẫn đang được rà soát, kiểm thử cài đặt thực tế và hoàn thiện. Khuyên dùng trên **máy ảo (QEMU/VirtualBox)** hoặc **Live USB**; chưa khuyến nghị cài làm hệ điều hành chính. Nếu cần bản ổn định để dùng hằng ngày, hãy chọn **CaramOS gốc (VNLF)**.
 
 ---
 
@@ -41,9 +41,9 @@
   - `caramos-sound-level` bảo vệ mức âm lượng PipeWire cho loa HDMI/USB, tránh nhảy 100% âm lượng khi khởi động.
   - Terminal Ghostty tự chuyển mượt sang `gnome-console` (`kgx`) hoặc `xfce4-terminal` trên iGPU đời cũ không đủ chuẩn OpenGL (hỗ trợ cả Wayland `eglinfo` & X11 `glxinfo`).
   - Hỗ trợ máy in USB phổ thông, máy in hóa đơn nhiệt **Xprinter/POS**, **USB Token chữ ký số (CCID/PKCS#11)** & 25 dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
-- **Cập nhật OTA thông minh & Trang web tĩnh Cloudflare Pages:**
+- **Cập nhật OTA thông minh & Trang web tĩnh:**
   - Tự tách gói OTA riêng cho từng phiên bản (`/etc/caramos-edition`), kiểm tra SHA-256 nghiêm ngặt và không bao giờ ghi đè chéo giữa các bản.
-  - Trang web giới thiệu tĩnh tại [web/site/](web/site/README.md) và Cổng Báo lỗi tại [web/report-portal/](web/report-portal/README.md) sẵn sàng triển khai miễn phí trên **Cloudflare Pages**.
+  - Mã nguồn trang giới thiệu tĩnh nằm tại `web/site/` và Cổng Báo lỗi tại `web/report-portal/`.
 
 ---
 
@@ -61,7 +61,7 @@
 ## 4. Biên dịch & kiểm thử cục bộ
 
 ```bash
-# Kiểm tra Clippy nghiêm ngặt + chạy toàn bộ Unit Test + biên dịch 11 binary release
+# Kiểm tra Clippy nghiêm ngặt + chạy toàn bộ Unit Test + biên dịch toàn bộ binary release
 make all
 
 # Kiểm thử dry-run đủ cả 3 phiên bản + Limine

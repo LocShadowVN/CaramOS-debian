@@ -467,6 +467,73 @@ jobs:
           ls -lh work/iso-out
           xorriso -indev "$ISO_PATH" -report_el_torito plain
 
+      - name: QEMU Live Boot Smoke-Test (Legacy BIOS & UEFI)
+        run: |
+          set -euo pipefail
+          EDITION="${{ matrix.edition }}"
+          ISO_PATH="$(ls -1 work/iso-out/CaramOS-*-"${EDITION}"-debian-trixie-amd64.iso | head -n1)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf >/dev/null
+          ACCEL_ARGS="-cpu qemu64"
+          TIMEOUT_SEC=240
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            ACCEL_ARGS="-enable-kvm -cpu host"
+            TIMEOUT_SEC=120
+          fi
+          OVMF_CODE=""
+          for cand in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd; do
+            if [ -f "$cand" ]; then OVMF_CODE="$cand"; break; fi
+          done
+          run_qemu_smoke() {
+            MODE="$1"
+            LOG="work/iso-out/qemu-smoke-${EDITION}-${MODE}.log"
+            rm -f "$LOG"
+            EXTRA_FW=""
+            if [ "$MODE" = "uefi" ] && [ -n "$OVMF_CODE" ]; then
+              EXTRA_FW="-drive if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
+            fi
+            echo "▶ [QEMU Smoke] Testing ${EDITION} ISO in ${MODE} mode (timeout=${TIMEOUT_SEC}s)..."
+            # shellcheck disable=SC2086
+            timeout "${TIMEOUT_SEC}" qemu-system-x86_64 \
+              ${ACCEL_ARGS} -m 2048 -smp 2 \
+              ${EXTRA_FW} \
+              -cdrom "${ISO_PATH}" -boot d \
+              -display none -serial "file:${LOG}" -monitor none -no-reboot \
+              >/dev/null 2>&1 &
+            QPID=$!
+            BOOT_OK=0
+            for _i in $(seq 1 "${TIMEOUT_SEC}"); do
+              if ! kill -0 "$QPID" 2>/dev/null; then
+                break
+              fi
+              if [ -f "$LOG" ]; then
+                if grep -E -q 'Kernel panic|not syncing|grub rescue>|\(initramfs\)' "$LOG"; then
+                  echo "✗ [QEMU Smoke] ${EDITION}/${MODE} gặp lỗi nghiêm trọng khi boot:" >&2
+                  tail -n 60 "$LOG" >&2
+                  kill "$QPID" 2>/dev/null || true
+                  return 1
+                fi
+                if grep -E -q 'Reached target (multi-user|graphical)|CaramOS Live User|caramos-live-setup|caramos-server login:|caramos login:' "$LOG"; then
+                  BOOT_OK=1
+                  break
+                fi
+              fi
+              sleep 1
+            done
+            kill "$QPID" 2>/dev/null || true
+            wait "$QPID" 2>/dev/null || true
+            if [ "$BOOT_OK" -ne 1 ]; then
+              echo "✗ [QEMU Smoke] ${EDITION}/${MODE} không đạt mốc userspace systemd trong ${TIMEOUT_SEC}s:" >&2
+              tail -n 80 "$LOG" >&2 || true
+              return 1
+            fi
+            echo "✔ [QEMU Smoke] ${EDITION}/${MODE} boot lên userspace systemd thành công!"
+          }
+          run_qemu_smoke bios
+          if [ -n "$OVMF_CODE" ]; then
+            run_qemu_smoke uefi
+          fi
+
       - name: Upload Edition ISO & OTA Bundle
         uses: actions/upload-artifact@v4
         with:
@@ -517,12 +584,13 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" release-assets/* \
               --title "CaramOS ${VER} [${REL_LABEL}]" \
               --notes "${NOTES_BODY}" \
-              --prerelease
+              --prerelease \
+              --draft
           else
             gh release create "${GITHUB_REF_NAME}" release-assets/* \
               --title "CaramOS ${VER} [${REL_LABEL}]" \
               --notes "${NOTES_BODY}" \
-              --latest
+              --draft
           fi
 
   cleanup-legacy-repo:

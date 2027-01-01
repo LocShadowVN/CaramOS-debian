@@ -413,7 +413,7 @@ fn main() -> ExitCode {
     }
     if matches!(args.get(1).map(String::as_str), Some("--help") | Some("-h")) {
         println!(
-            "caramos-app-center [--first-boot] [--quick-search] [--install-deb TỆP.deb] [--packages] [--open-document TỆP...] [caramos-app://install/ID]"
+            "caramos-app-center [--first-boot|--first-run] [--quick-search] [--install-deb TỆP.deb] [--packages] [--open-document TỆP...] [caramos-app://install/ID]"
         );
         return ExitCode::SUCCESS;
     }
@@ -434,7 +434,10 @@ fn main() -> ExitCode {
         };
     }
 
-    if args.iter().any(|a| a == "--first-boot") {
+    let is_first_run = args
+        .iter()
+        .any(|a| a == "--first-boot" || a == "--first-run");
+    if is_first_run {
         if is_live_environment() {
             return ExitCode::SUCCESS;
         }
@@ -567,14 +570,22 @@ fn main() -> ExitCode {
             deb_rx_slot.borrow_mut().take(),
             pkg_tab_rx_slot.borrow_mut().take(),
         ) {
-            build_main_window(application, rx, d_rx, deb_r, pt_r, deb_tx.clone());
+            build_main_window(
+                application,
+                rx,
+                d_rx,
+                deb_r,
+                pt_r,
+                deb_tx.clone(),
+                is_first_run,
+            );
         }
     });
 
     let forwarded_args: Vec<String> = args
         .iter()
         .enumerate()
-        .filter(|(idx, a)| *idx == 0 || *a != "--first-boot")
+        .filter(|(idx, a)| *idx == 0 || (*a != "--first-boot" && *a != "--first-run"))
         .map(|(_, a)| a.clone())
         .collect();
     if app.run_with_args(&forwarded_args) == glib::ExitCode::SUCCESS {
@@ -758,6 +769,7 @@ fn build_main_window(
     deb_rx: async_channel::Receiver<PathBuf>,
     pkg_tab_rx: async_channel::Receiver<()>,
     deb_tx: async_channel::Sender<PathBuf>,
+    show_first_run: bool,
 ) {
     let state = Rc::new(RefCell::new(AppState::new()));
 
@@ -828,6 +840,50 @@ fn build_main_window(
         .margin_bottom(28)
         .build();
     let browse_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
+
+    // Thanh thiết lập nhanh lần đầu sau khi cài đặt (--first-run / --first-boot)
+    if show_first_run {
+        let wizard = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        wizard.add_css_class("hw-card");
+        wizard.append(&text_label(
+            "Thiết lập nhanh sau cài đặt CaramOS",
+            &["row-title"],
+        ));
+        wizard.append(&text_label(
+            "Chọn nhanh giao diện Sáng/Tối, kiểm tra sức khỏe phần cứng hoặc cài phần mềm cơ bản bên dưới. Bấm Ctrl+Shift để bật/tắt gõ tiếng Việt Lotus.",
+            &["dim-label", "secondary"],
+        ));
+        let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let btn_theme = gtk4::Button::with_label("Đổi Sáng ↔ Tối");
+        btn_theme.add_css_class("pill-outline");
+        btn_theme.connect_clicked(|_| {
+            let _ = Command::new("/usr/local/bin/caramos-ui")
+                .args(["control", "toggle-dark-mode"])
+                .spawn();
+        });
+        let btn_driver = gtk4::Button::with_label("Kiểm tra Driver & Doctor");
+        btn_driver.add_css_class("pill-outline");
+        btn_driver.connect_clicked(|_| {
+            let _ = Command::new("/usr/local/bin/caramos-driver-check").spawn();
+        });
+        let btn_settings = gtk4::Button::with_label("Tùy biến giao diện");
+        btn_settings.add_css_class("pill-outline");
+        btn_settings.connect_clicked(|_| {
+            let _ = Command::new("/usr/local/bin/caramos-settings").spawn();
+        });
+        let btn_dismiss = gtk4::Button::with_label("Đã xong");
+        btn_dismiss.add_css_class("flat");
+        {
+            let w_ref = wizard.clone();
+            btn_dismiss.connect_clicked(move |_| w_ref.set_visible(false));
+        }
+        actions.append(&btn_theme);
+        actions.append(&btn_driver);
+        actions.append(&btn_settings);
+        actions.append(&btn_dismiss);
+        wizard.append(&actions);
+        browse_inner.append(&wizard);
+    }
 
     // Thẻ chào mừng
     let hero = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);

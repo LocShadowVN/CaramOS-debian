@@ -11,7 +11,7 @@ Cảm ơn bạn đã quan tâm và đóng góp cho **CaramOS**! Tài liệu này
 ```text
 CaramOS-debian/
 ├── .github/workflows/ci.yml        # CI tự động: rustfmt, Clippy, Unit Test, Dry-Run, Build ISO & OTA
-├── Cargo.toml                      # Khai báo Cargo Workspace cho 3 crate Rust
+├── Cargo.toml                      # Khai báo Cargo Workspace cho 4 crate Rust
 ├── Makefile                        # Các lệnh chuẩn hóa: all, fmt, check, test, captdriver, dry-run, build, release
 ├── assets/                         # Biểu tượng khế vàng, splash GRUB2, phông chữ .pf2 và ảnh chụp giao diện mẫu
 ├── config/
@@ -21,7 +21,8 @@ CaramOS-debian/
 ├── crates/
 │   ├── caramos-ctl/                # Trình đóng gói Hybrid ISO, Server TUI Installer, caramos-server & LAN PXE caramos-netboot
 │   ├── caramos-ui/                 # Đồng bộ branding, điều khiển đa DE, Calamares hooks & các daemon bảo vệ hệ thống
-│   └── caramos-desktop/            # 6 ứng dụng GTK4/libadwaita: App Center, Driver Check, Update Center, Help, Freeze, Netboot GUI
+│   ├── caramos-desktop/            # 8 ứng dụng GTK4/libadwaita: App Center, Driver Check, Update Center, Help, Task Manager, Settings, Freeze, Netboot GUI
+│   └── caramos-capt/               # Công cụ kiểm thử & giả lập máy in Canon CAPT thuần Rust
 ├── web/
 │   ├── site/                       # Trang giới thiệu tĩnh CaramOS Debian Edition (Cloudflare Pages)
 │   └── report-portal/              # Cổng Báo lỗi & Góp ý không cần tài khoản GitHub (Cloudflare Pages Functions)

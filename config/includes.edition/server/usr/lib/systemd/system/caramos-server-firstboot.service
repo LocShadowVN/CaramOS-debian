@@ -2,8 +2,8 @@
 Description=CaramOS Server First-Boot Firewall & Services Setup (UFW 22/9090, SSH, Cockpit, fail2ban)
 ConditionKernelCommandLine=!boot=live
 ConditionPathExists=!/var/lib/caramos-server-firstboot.done
-After=network-online.target local-fs.target
-Wants=network-online.target
+After=local-fs.target
+Wants=local-fs.target
 
 [Service]
 Type=oneshot
@@ -15,7 +15,7 @@ ExecStart=/bin/sh -eu -c '\
         ufw allow 9090/tcp comment "Cockpit Web UI"; \
         ufw --force enable; \
     fi; \
-    for _u in ssh.service fail2ban.service cockpit.socket podman.socket unattended-upgrades.service; do \
+    for _u in systemd-resolved.service ssh.service fail2ban.service cockpit.socket podman.socket unattended-upgrades.service; do \
         systemctl enable --now --no-block "$$_u" || echo "[caramos-server-firstboot] Cảnh báo: không bật được $$_u" >&2; \
     done; \
     touch /var/lib/caramos-server-firstboot.done'

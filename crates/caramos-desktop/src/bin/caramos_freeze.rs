@@ -529,6 +529,12 @@ fn apply_freeze_mode_privileged(
     }
     let valid_size = validate_tmpfs_size(tmpfs_size)?;
     let valid_disk_gb = validate_disk_image_gb(&disk_image_gb.to_string())?;
+    if mode != FreezeMode::Thawed && backend == FreezeBackend::Tmpfs && persist_homework {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "Kiểm tra cấu hình Kho Bài tập".to_string(),
+            detail: "Chế độ giữ thư mục ~/Bai-tap yêu cầu vùng đệm Ổ cứng (disk) để ghi bền vững qua các lần khởi động lại. Hãy chọn 'Ổ cứng (disk)' hoặc tắt giữ ~/Bai-tap.".to_string(),
+        });
+    }
     let status = detect_freeze_status();
     let scratch_label = validate_scratch_label(&status.next_boot.scratch_label)
         .unwrap_or_else(|_| DEFAULT_SCRATCH_LABEL.to_string());
@@ -971,39 +977,59 @@ fn build_gui(app: &adw::Application) {
     ram_box.set_visible(status.next_boot.backend == FreezeBackend::Tmpfs);
     backend_card.append(&ram_box);
 
+    let hw_row = adw::SwitchRow::builder()
+        .title("Giữ thư mục Bài tập (~/Bai-tap)")
+        .subtitle(if status.next_boot.backend == FreezeBackend::Tmpfs {
+            "Chỉ khả dụng khi dùng vùng đệm Ổ cứng (disk)"
+        } else {
+            "Tạo vùng lưu bền vững không bị xóa khi khởi động lại dù máy đang đóng băng"
+        })
+        .active(
+            status.next_boot.persist_homework && status.next_boot.backend != FreezeBackend::Tmpfs,
+        )
+        .sensitive(status.next_boot.backend != FreezeBackend::Tmpfs)
+        .build();
+    if status.next_boot.backend == FreezeBackend::Tmpfs {
+        selected_homework.set(false);
+    }
+    {
+        let sh = Rc::clone(&selected_homework);
+        hw_row.connect_active_notify(move |r| sh.set(r.is_active()));
+    }
     {
         let sb = Rc::clone(&selected_backend);
         let db = disk_box.clone();
         let rb = ram_box.clone();
+        let hr = hw_row.clone();
         btn_disk.connect_toggled(move |b| {
             if b.is_active() {
                 sb.set(FreezeBackend::Disk);
                 db.set_visible(true);
                 rb.set_visible(false);
+                hr.set_sensitive(true);
+                hr.set_subtitle(
+                    "Tạo vùng lưu bền vững không bị xóa khi khởi động lại dù máy đang đóng băng",
+                );
             }
         });
     }
     {
         let sb = Rc::clone(&selected_backend);
+        let sh = Rc::clone(&selected_homework);
         let db = disk_box.clone();
         let rb = ram_box.clone();
+        let hr = hw_row.clone();
         btn_tmpfs.connect_toggled(move |b| {
             if b.is_active() {
                 sb.set(FreezeBackend::Tmpfs);
+                sh.set(false);
                 db.set_visible(false);
                 rb.set_visible(true);
+                hr.set_active(false);
+                hr.set_sensitive(false);
+                hr.set_subtitle("Chỉ khả dụng khi dùng vùng đệm Ổ cứng (disk)");
             }
         });
-    }
-
-    let hw_row = adw::SwitchRow::builder()
-        .title("Giữ thư mục Bài tập (~/Bai-tap)")
-        .subtitle("Tạo vùng lưu bền vững không bị xóa khi khởi động lại dù máy đang đóng băng")
-        .active(status.next_boot.persist_homework)
-        .build();
-    {
-        let sh = Rc::clone(&selected_homework);
-        hw_row.connect_active_notify(move |r| sh.set(r.is_active()));
     }
     backend_card.append(&hw_row);
 

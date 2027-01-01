@@ -1372,6 +1372,10 @@ fn run_privileged_full_update(args: &[String]) -> Result<(), CaramDesktopError> 
         }
     }
     if let Some((bundle, ver)) = ota {
+        println!("STEP Đang tạo điểm khôi phục cấu hình trước OTA...");
+        let _ = Command::new("/usr/local/bin/caramos-ui")
+            .args(["snapshot", "create", "--label", "pre-ota"])
+            .status();
         println!("STEP Đang áp dụng bản cập nhật CaramOS {}...", ver);
         if let Err(e) = apply_ota_bundle(&bundle, &ver) {
             errors.push(e.to_string());

@@ -6,6 +6,7 @@
 openssh-server
 ufw
 fail2ban
+python3-systemd
 cockpit
 cockpit-storaged
 cockpit-networkmanager

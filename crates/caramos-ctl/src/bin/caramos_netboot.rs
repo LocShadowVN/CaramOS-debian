@@ -1022,14 +1022,10 @@ fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
             let _ = fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o644));
         }
         let conf_s = conf_path.to_string_lossy().to_string();
+        let conf_arg = format!("--conf-file={}", conf_s);
         let child = Command::new(&deps.dnsmasq_bin)
             .env("PATH", SYS_PATH)
-            .args([
-                "--no-daemon",
-                "--keep-in-foreground",
-                "--conf-file",
-                &conf_s,
-            ])
+            .args(["--no-daemon", "--keep-in-foreground", &conf_arg])
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())

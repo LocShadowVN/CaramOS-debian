@@ -328,11 +328,13 @@ pub(crate) fn parse_xfce_look_edge(
     panel1_pos: &str,
     panel2_pos: &str,
 ) -> (PanelEdge, Option<String>) {
-    if is_xfce_pos_code(panel2_pos, "p=9") {
+    // Khớp enum _SnapPosition của xfce4-panel:
+    // 2=NE, 4=SE, 6=NW, 7=WC (left-center), 8=SW, 9=NC (top-center), 10=SC (bottom-center)
+    if is_xfce_pos_code(panel2_pos, "p=7") {
         (PanelEdge::Left, None)
-    } else if is_xfce_pos_code(panel2_pos, "p=6") {
+    } else if is_xfce_pos_code(panel2_pos, "p=9") {
         (PanelEdge::Top, None)
-    } else if is_xfce_pos_code(panel2_pos, "p=10") && is_xfce_pos_code(panel1_pos, "p=1") {
+    } else if is_xfce_pos_code(panel2_pos, "p=10") && is_xfce_pos_code(panel1_pos, "p=6") {
         (PanelEdge::Bottom, Some("macos".to_string()))
     } else {
         (PanelEdge::Bottom, None)
@@ -672,13 +674,14 @@ fn apply_xfce_look_panels(profile: &LookProfile) {
     }
 
     let is_macos = profile.preset_id.as_deref() == Some("macos");
+    // Khớp enum _SnapPosition của xfce4-panel: 2=NE, 4=SE, 6=NW, 7=WC, 8=SW, 9=NC, 10=SC
     match profile.panel_edge {
         PanelEdge::Bottom if is_macos => {
             xfconf_set_create(
                 "xfce4-panel",
                 "/panels/panel-1/position",
                 "string",
-                "p=1;x=0;y=0",
+                "p=6;x=0;y=0",
             );
             xfconf_set_create(
                 "xfce4-panel",
@@ -730,13 +733,13 @@ fn apply_xfce_look_panels(profile: &LookProfile) {
                 "xfce4-panel",
                 "/panels/panel-1/position",
                 "string",
-                "p=1;x=0;y=0",
+                "p=6;x=0;y=0",
             );
             xfconf_set_create(
                 "xfce4-panel",
                 "/panels/panel-2/position",
                 "string",
-                "p=6;x=0;y=0",
+                "p=9;x=0;y=0",
             );
             xfconf_set_create(
                 "xfce4-panel",
@@ -756,13 +759,13 @@ fn apply_xfce_look_panels(profile: &LookProfile) {
                 "xfce4-panel",
                 "/panels/panel-1/position",
                 "string",
-                "p=1;x=0;y=0",
+                "p=6;x=0;y=0",
             );
             xfconf_set_create(
                 "xfce4-panel",
                 "/panels/panel-2/position",
                 "string",
-                "p=9;x=0;y=0",
+                "p=7;x=0;y=0",
             );
             xfconf_set_create("xfce4-panel", "/panels/panel-2/mode", "uint", "1");
             xfconf_set_create(
@@ -865,15 +868,15 @@ mod tests {
             (PanelEdge::Bottom, None)
         );
         assert_eq!(
-            parse_xfce_look_edge("p=1;x=0;y=0", "p=10;x=0;y=0"),
+            parse_xfce_look_edge("p=6;x=0;y=0", "p=10;x=0;y=0"),
             (PanelEdge::Bottom, Some("macos".to_string()))
         );
         assert_eq!(
-            parse_xfce_look_edge("p=1;x=0;y=0", "p=6;x=0;y=0"),
+            parse_xfce_look_edge("p=6;x=0;y=0", "p=9;x=0;y=0"),
             (PanelEdge::Top, None)
         );
         assert_eq!(
-            parse_xfce_look_edge("p=1;x=0;y=0", "p=9;x=0;y=0"),
+            parse_xfce_look_edge("p=6;x=0;y=0", "p=7;x=0;y=0"),
             (PanelEdge::Left, None)
         );
         assert_eq!(

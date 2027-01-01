@@ -60,8 +60,13 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
     assert!(!capt_mk.contains("python3"));
     assert!(capt_mk.contains("caramos-capt"));
 
-    let site_readme = fs::read_to_string(root.join("web/site/README.md")).unwrap();
-    assert!(!site_readme.contains("python3"));
+    for forbidden_doc in ["web/site/README.md", "web/report-portal/README.md"] {
+        assert!(
+            !root.join(forbidden_doc).exists(),
+            "không được đẩy tài liệu hướng dẫn triển khai web lên repo: {}",
+            forbidden_doc
+        );
+    }
 
     for pkg_rel in [
         "config/packages.txt",

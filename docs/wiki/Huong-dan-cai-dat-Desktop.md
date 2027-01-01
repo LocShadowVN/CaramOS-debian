@@ -52,7 +52,7 @@
 ### Cách 3: Lệnh `dd` (Trên Linux)
 Thay `/dev/sdX` bằng đúng thiết bị USB kiểm tra bằng `lsblk` (cẩn thận không chọn nhầm ổ cứng chính):
 ```bash
-sudo dd if=CaramOS-0.1.2-testing.2-desktop-debian-trixie-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=CaramOS-<phiên-bản>-desktop-debian-trixie-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 
 ---
@@ -122,4 +122,4 @@ Khi đăng nhập vào CaramOS vừa cài trên ổ cứng:
 - **Máy bật Secure Boot không boot được USB hoặc driver NVIDIA không nạp:** Vào BIOS/UEFI tắt tạm **Secure Boot** (hoặc đăng ký MOK key nếu cài driver NVIDIA DKMS).
 - **Máy laptop Windows không thấy ổ cứng NVMe trong Calamares:** Vào BIOS đổi chế độ lưu trữ từ **Intel RST / RAID / VMD** sang **AHCI** (lưu ý chỉnh Windows về Safe Mode trước nếu giữ dual-boot).
 - **Lỡ chỉnh hỏng thanh tác vụ / giao diện:** Nhấn biểu tượng **?** góc phải thanh tác vụ → chọn **Khôi phục giao diện CaramOS** (hoặc chạy `caramos-ui restore-look`).
-- **Kiểm tra RAM & cấu hình đồ họa tự động (máy BIOS cũ / RAM 4 GB):** Chạy `caramos-ui memory --top 10` và `caramos-ui graphics-env`. Từ bản `0.1.2-testing.3`, bộ sinh môi trường đồ họa thuần Rust (`60-caramos-graphics`) tự động đặt `GSK_RENDERER=cairo` + `GDK_DISABLE=vulkan` cho toàn bộ phiên `systemd --user` (kể cả Nautilus) trên máy BIOS truyền thống, iGPU/driver đời cũ (`nouveau`/`radeon`/`i915` BIOS) hoặc máy ≤ 8.5 GiB RAM để chống treo phiên Wayland.
+- **Kiểm tra RAM & cấu hình đồ họa tự động (máy BIOS cũ / RAM 4 GB):** Chạy `caramos-ui memory --top 10` và `caramos-ui graphics-env`. Bộ sinh môi trường đồ họa thuần Rust (`60-caramos-graphics`) tự động đặt `GSK_RENDERER=cairo` + `GDK_DISABLE=vulkan` cho toàn bộ phiên `systemd --user` (kể cả Nautilus) trên máy BIOS truyền thống, iGPU/driver đời cũ (`nouveau`/`radeon`/`i915` BIOS) hoặc máy ≤ 8.5 GiB RAM để chống treo phiên Wayland.

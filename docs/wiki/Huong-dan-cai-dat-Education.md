@@ -35,7 +35,7 @@ Thay vì đi cắm USB từng máy, giáo viên chỉ cần **1 máy phát** (m�
 - **Cách dùng dòng lệnh (trên máy giáo viên hoặc CaramOS Server):**
   ```bash
   sudo caramos-netboot serve \
-    --iso ./CaramOS-0.1.2-testing.2-education-debian-trixie-amd64.iso \
+    --iso ./CaramOS-<phiên-bản>-education-debian-trixie-amd64.iso \
     --lab-prefix phongmay-
   ```
 

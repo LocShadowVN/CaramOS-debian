@@ -44,6 +44,65 @@ while IFS='=' read -r k v; do
     esac
 done < "$CFG"
 
+bind_persistent_homework() {
+    _hw_root="$1"
+    [ -n "$_hw_root" ] || return 0
+    if [ ! -d "$_hw_root" ]; then
+        mkdir -p "$_hw_root" 2>/dev/null || true
+        chmod 1777 "$_hw_root" 2>/dev/null || true
+    fi
+    [ -d "$_hw_root" ] || return 0
+    for _h in "${rootmnt}/home/"*; do
+        [ -d "$_h" ] || continue
+        _user="$(basename "$_h")"
+        case "$_user" in
+            lost+found|.*) continue ;;
+        esac
+        _hw_user="$_hw_root/$_user"
+        _dst="$_h/Bai-tap"
+        if [ ! -d "$_hw_user" ]; then
+            mkdir -p "$_hw_user" 2>/dev/null || true
+            _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
+            [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_hw_user" 2>/dev/null || true
+        fi
+        if [ -d "$_hw_user" ]; then
+            mkdir -p "$_dst" 2>/dev/null || true
+            _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
+            [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_dst" 2>/dev/null || true
+            mount --bind "$_hw_user" "$_dst" 2>/dev/null || true
+        fi
+    done
+}
+
+mount_homework_when_unfrozen() {
+    [ "$PERSIST_HOMEWORK" = "1" ] || [ -d "${rootmnt}/var/lib/caramos-homework" ] || return 0
+    _hw_unfrozen=""
+    _sdev=""
+    if [ -b "/dev/disk/by-label/${SCRATCH_LABEL}" ]; then
+        _sdev="/dev/disk/by-label/${SCRATCH_LABEL}"
+    elif command -v blkid >/dev/null 2>&1; then
+        _sdev="$(blkid -L "${SCRATCH_LABEL}" 2>/dev/null || true)"
+    fi
+    if [ -n "$_sdev" ] && [ -b "$_sdev" ]; then
+        mkdir -m 0700 -p /run/caramos-freeze/hw_part
+        modprobe ext4 2>/dev/null || true
+        if mount -t ext4 -o rw,noatime "$_sdev" /run/caramos-freeze/hw_part 2>/dev/null; then
+            if [ -d /run/caramos-freeze/hw_part/caramos-homework ] || [ "$PERSIST_HOMEWORK" = "1" ]; then
+                _hw_unfrozen="/run/caramos-freeze/hw_part/caramos-homework"
+            else
+                umount /run/caramos-freeze/hw_part 2>/dev/null || true
+            fi
+        fi
+    fi
+    if [ -z "$_hw_unfrozen" ] && [ -d "${rootmnt}/var/lib/caramos-homework" ]; then
+        _hw_unfrozen="${rootmnt}/var/lib/caramos-homework"
+    fi
+    if [ -n "$_hw_unfrozen" ]; then
+        mount -o remount,rw "${rootmnt}" 2>/dev/null || true
+        bind_persistent_homework "$_hw_unfrozen"
+    fi
+}
+
 if [ "$MODE" = "thaw-once" ]; then
     # Mở băng 1 lần để bảo trì/cập nhật, sau đó tự chuyển cấu hình về frozen cho lần boot kế tiếp
     mount -o remount,rw "${rootmnt}" 2>/dev/null || true
@@ -51,6 +110,7 @@ if [ "$MODE" = "thaw-once" ]; then
     printf 'MODE=frozen\nBACKEND=%s\nTMPFS_SIZE=%s\nDISK_IMAGE_GB=%s\nSCRATCH_LABEL=%s\nPERSIST_HOMEWORK=%s\n' \
         "$BACKEND" "$TMPFS_SIZE" "$DISK_IMAGE_GB" "$SCRATCH_LABEL" "$PERSIST_HOMEWORK" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
     sync
+    mount_homework_when_unfrozen
     mount -o remount,ro "${rootmnt}" 2>/dev/null || true
     exit 0
 fi
@@ -61,8 +121,9 @@ if [ "$MODE" != "frozen" ]; then
         mount -o remount,rw "${rootmnt}" 2>/dev/null || true
         rm -f "${rootmnt}/var/lib/caramos-freeze/scratch.img" 2>/dev/null || true
         sync
-        mount -o remount,ro "${rootmnt}" 2>/dev/null || true
     fi
+    mount_homework_when_unfrozen
+    mount -o remount,ro "${rootmnt}" 2>/dev/null || true
     exit 0
 fi
 
@@ -182,32 +243,7 @@ if [ "$PERSIST_HOMEWORK" = "1" ]; then
         HW_ROOT="/run/caramos-freeze/lower/var/lib/caramos-homework"
     fi
     if [ -n "$HW_ROOT" ]; then
-        if [ ! -d "$HW_ROOT" ]; then
-            mkdir -p "$HW_ROOT" 2>/dev/null || true
-            chmod 1777 "$HW_ROOT" 2>/dev/null || true
-        fi
-        if [ -d "$HW_ROOT" ]; then
-            for _h in "${rootmnt}/home/"*; do
-                [ -d "$_h" ] || continue
-                _user="$(basename "$_h")"
-                case "$_user" in
-                    lost+found|.*) continue ;;
-                esac
-                _hw_user="$HW_ROOT/$_user"
-                _dst="$_h/Bai-tap"
-                if [ ! -d "$_hw_user" ]; then
-                    mkdir -p "$_hw_user" 2>/dev/null || true
-                    _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
-                    [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_hw_user" 2>/dev/null || true
-                fi
-                if [ -d "$_hw_user" ]; then
-                    mkdir -p "$_dst" 2>/dev/null || true
-                    _uid_gid="$(stat -c '%u:%g' "$_h" 2>/dev/null || true)"
-                    [ -n "$_uid_gid" ] && chown "$_uid_gid" "$_dst" 2>/dev/null || true
-                    mount --bind "$_hw_user" "$_dst" 2>/dev/null || true
-                fi
-            done
-        fi
+        bind_persistent_homework "$HW_ROOT"
     fi
 fi
 

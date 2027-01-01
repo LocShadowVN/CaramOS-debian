@@ -128,7 +128,7 @@ class CaramHelpIndicator extends PanelMenu.Button {
         this.menu.removeAll();
 
         const headItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        const headBox = new St.BoxLayout({vertical: true});
+        const headBox = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL});
         headBox.add_child(new St.Label({
             text: 'Góp ý & hỗ trợ CaramOS',
             style_class: 'caramos-help-header',
@@ -255,7 +255,17 @@ export default class CaramOSShellExtension extends Extension {
     _connect(obj, signal, handler) {
         if (!obj) return;
         const id = obj.connect(signal, handler);
-        this._signals.push([obj, id]);
+        const entry = [obj, id, 0];
+        if (signal !== 'destroy' && obj instanceof Clutter.Actor) {
+            try {
+                entry[2] = obj.connect('destroy', () => {
+                    this._signals = (this._signals || []).filter(e => e !== entry);
+                });
+            } catch {
+                // Một số actor không hỗ trợ đăng ký destroy phụ
+            }
+        }
+        this._signals.push(entry);
     }
 
     _getAllPanels() {
@@ -881,7 +891,12 @@ export default class CaramOSShellExtension extends Extension {
         }
         this._timeouts = [];
 
-        for (const [obj, id] of this._signals || []) {
+        for (const [obj, id, destroyId] of this._signals || []) {
+            try {
+                if (destroyId) obj.disconnect(destroyId);
+            } catch {
+                // Actor có thể đã bị hủy khi tắt phiên
+            }
             try {
                 obj.disconnect(id);
             } catch {

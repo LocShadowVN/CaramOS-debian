@@ -84,7 +84,7 @@ sudo caramos-server firewall allow-lan-pxe
 
 # 2. Chép tệp ISO Education lên server rồi phát cài đặt qua LAN (Proxy-DHCP không xung đột router)
 sudo caramos-netboot serve \
-  --iso /srv/iso/CaramOS-0.1.2-testing.2-education-debian-trixie-amd64.iso \
+  --iso /srv/iso/CaramOS-<phiên-bản>-education-debian-trixie-amd64.iso \
   --lab-prefix phongmay-
 ```
 

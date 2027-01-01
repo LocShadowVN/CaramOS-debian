@@ -4,8 +4,10 @@
   const REPO = "LocShadowVN/CaramOS-debian";
   const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=15`;
   const FALLBACK_URL = `https://github.com/${REPO}/releases`;
+  const REDUCED_MOTION =
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // 1. Chuyển đổi Sáng / Tối (lưu vào localStorage, tôn trọng prefers-color-scheme)
+  // 1. Sáng / Tối (lưu localStorage, tôn trọng prefers-color-scheme)
   const htmlEl = document.documentElement;
   const themeBtn = document.getElementById("theme-toggle");
   const themeIcon = document.getElementById("theme-icon");
@@ -46,161 +48,371 @@
     });
   }
 
-  // 3. Xem trước màn hình Hero (Sáng / Tối)
+  // 3. Thanh tiến độ cuộn + bóng header động (GPU transform)
+  const progressBar = document.getElementById("scroll-progress");
+  const siteHeader = document.getElementById("site-header");
+  let scrollRaf = 0;
+
+  function updateScrollUi() {
+    scrollRaf = 0;
+    const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
+    const docHeight =
+      document.documentElement.scrollHeight - document.documentElement.clientHeight;
+    const ratio = docHeight > 0 ? Math.min(1, Math.max(0, scrollTop / docHeight)) : 0;
+    if (progressBar) {
+      progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    }
+    if (siteHeader) {
+      siteHeader.classList.toggle("scrolled", scrollTop > 16);
+    }
+  }
+
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!scrollRaf) {
+        scrollRaf = window.requestAnimationFrame(updateScrollUi);
+      }
+    },
+    { passive: true }
+  );
+  updateScrollUi();
+
+  // 4. Hiệu ứng xuất hiện khi cuộn (IntersectionObserver, tôn trọng reduced-motion)
+  const revealNodes = document.querySelectorAll("[data-reveal]");
+  if (REDUCED_MOTION || !("IntersectionObserver" in window)) {
+    revealNodes.forEach((el) => el.classList.add("revealed"));
+  } else {
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            const delay = Number(entry.target.getAttribute("data-reveal-delay") || 0);
+            if (delay > 0) {
+              entry.target.style.transitionDelay = `${delay}ms`;
+            }
+            entry.target.classList.add("revealed");
+            io.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.12, rootMargin: "0px 0px -36px 0px" }
+    );
+    revealNodes.forEach((el) => io.observe(el));
+  }
+
+  // 5. Hiệu ứng nghiêng nhẹ & ánh sáng theo con trỏ trên desktop (chỉ chạy khi có chuột chính xác)
+  const supportsFinePointer =
+    window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  if (!REDUCED_MOTION && supportsFinePointer) {
+    document.querySelectorAll(".tilt-surface").forEach((card) => {
+      let frameId = 0;
+      let nextX = 0.5;
+      let nextY = 0.5;
+
+      const applyTilt = () => {
+        frameId = 0;
+        const rx = (0.5 - nextY) * 5.5;
+        const ry = (nextX - 0.5) * 6.5;
+        card.style.setProperty("--mx", `${(nextX * 100).toFixed(1)}%`);
+        card.style.setProperty("--my", `${(nextY * 100).toFixed(1)}%`);
+        card.style.transform = `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(-2px)`;
+      };
+
+      card.addEventListener("pointermove", (ev) => {
+        const rect = card.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        nextX = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+        nextY = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
+        if (!frameId) {
+          frameId = window.requestAnimationFrame(applyTilt);
+        }
+      });
+
+      card.addEventListener("pointerleave", () => {
+        if (frameId) {
+          window.cancelAnimationFrame(frameId);
+          frameId = 0;
+        }
+        card.style.transform = "";
+      });
+    });
+  }
+
+  // 6. Chuyển xem trước Hero Sáng / Tối (crossfade mượt)
   const heroLightBtn = document.getElementById("hero-light-btn");
   const heroDarkBtn = document.getElementById("hero-dark-btn");
-  const heroPreviewImg = document.getElementById("hero-preview-img");
+  const heroImg = document.getElementById("hero-preview-img");
   const heroCaption = document.getElementById("hero-preview-caption");
 
   function setHeroPreview(mode) {
-    if (!heroPreviewImg || !heroLightBtn || !heroDarkBtn) return;
+    if (!heroImg) return;
     const isDark = mode === "dark";
-    heroLightBtn.classList.toggle("active", !isDark);
-    heroLightBtn.setAttribute("aria-selected", String(!isDark));
-    heroDarkBtn.classList.toggle("active", isDark);
-    heroDarkBtn.setAttribute("aria-selected", String(isDark));
-    heroPreviewImg.src = isDark
-      ? "/assets/screenshots/desktop-dark.webp"
-      : "/assets/screenshots/first-login.webp";
-    heroPreviewImg.alt = isDark
-      ? "Màn hình CaramOS chế độ Tối với Control Center và 3 cụm đảo nổi"
-      : "Màn hình CaramOS lần đăng nhập đầu tiên với App Center và Kiểm tra Driver";
-    if (heroCaption) {
-      heroCaption.textContent = isDark
-        ? "Chế độ Tối sang trọng: 3 cụm đảo nổi kính mờ & bảng Điều khiển nhanh"
-        : "Lần đăng nhập đầu tiên: App Center 1 chạm & Kiểm tra Driver tự động";
+    heroImg.classList.add("swapping");
+    window.setTimeout(() => {
+      heroImg.src = isDark
+        ? "/assets/screenshots/desktop-dark.webp"
+        : "/assets/screenshots/first-login.webp";
+      heroImg.alt = isDark
+        ? "Ảnh chụp màn hình CaramOS chế độ Tối"
+        : "Ảnh chụp màn hình CaramOS chế độ Sáng";
+      if (heroCaption) {
+        heroCaption.textContent = isDark
+          ? "Chế độ Tối dịu mắt: thanh 3 cụm đảo nổi và bảng màu tương phản dễ đọc ban đêm."
+          : "Màn hình sau cài đặt: thanh 3 cụm đảo nổi, App Center và Kiểm tra Driver.";
+      }
+      heroImg.classList.remove("swapping");
+    }, REDUCED_MOTION ? 0 : 120);
+
+    if (heroLightBtn && heroDarkBtn) {
+      heroLightBtn.classList.toggle("active", !isDark);
+      heroLightBtn.setAttribute("aria-selected", String(!isDark));
+      heroDarkBtn.classList.toggle("active", isDark);
+      heroDarkBtn.setAttribute("aria-selected", String(isDark));
     }
   }
 
   if (heroLightBtn) heroLightBtn.addEventListener("click", () => setHeroPreview("light"));
   if (heroDarkBtn) heroDarkBtn.addEventListener("click", () => setHeroPreview("dark"));
 
-  // 4. Trình khám phá bộ ứng dụng bản địa CaramOS
-  const GALLERY_DATA = {
+  // 7. Thư viện ảnh chụp thực tế
+  const SHOTS = {
+    desktop: {
+      img: "/assets/screenshots/island-dock.webp",
+      alt: "Thanh tác vụ 3 cụm đảo nổi của CaramOS",
+      title: "Thanh tác vụ 3 cụm đảo nổi & Start Menu",
+      desc: "Tách rõ 3 khu vực: Start Menu bên trái, cửa sổ ứng dụng ở giữa và khay hệ thống bên phải. Hỗ trợ đổi bố cục Giữa ↔ Trái trực tiếp từ Quick Settings.",
+      bullets: [
+        "Giữ quen tay cho người chuyển từ Windows 10/11",
+        "Đổi nhanh 6 phong cách bố cục bằng CaramOS Looks kèm nút Hoàn tác",
+        "Phím tắt sẵn: Super mở menu, Ctrl+Shift đổi gõ tiếng Việt, Ctrl+Shift+Esc mở Task Manager",
+      ],
+    },
     "app-center": {
       img: "/assets/screenshots/app-center.webp",
-      alt: "Giao diện App Center CaramOS",
-      title: "App Center CaramOS — Cài ứng dụng 1 chạm",
-      desc: "Màn hình chào mừng hướng dẫn chọn nhanh bộ văn phòng, trình duyệt, ứng dụng liên lạc (Zalo, Telegram) và phần mềm học tập ngay sau khi cài đặt.",
+      alt: "Ứng dụng App Center CaramOS",
+      title: "App Center, Cài tệp .deb & Thiết lập lần đầu",
+      desc: "Tích chọn nhiều ứng dụng cần dùng (ONLYOFFICE, LibreOffice, Chrome, Zalo, Scratch 3...) rồi cài trong một lượt với một lần nhập mật khẩu quản trị.",
       bullets: [
-        "So sánh ưu/nhược điểm trung thực (ONLYOFFICE, CHITUP Office, WPS, LibreOffice)",
-        "Hiển thị rõ nguồn cài đặt (Flathub / Debian / Nhà phát triển) và dung lượng",
-        "Xác thực mật khẩu quản trị đúng 1 lần cho toàn bộ hàng đợi cài đặt",
+        "Bấm đúp trực tiếp tệp .deb để xem thông tin và cài tự động đủ gói phụ thuộc",
+        "Tab Quản lý gói hỗ trợ tìm, cài, gỡ cả APT lẫn Flatpak/Flathub",
+        "Chế độ --first-run hiển thị thẻ thiết lập nhanh sau lần cài đặt đầu tiên",
       ],
     },
     "task-manager": {
       img: "/assets/screenshots/task-manager.svg",
-      alt: "Trình quản lý tác vụ thuần Rust CaramOS kiểu Windows 10/11",
-      title: "Trình quản lý tác vụ CaramOS (Ctrl+Shift+Esc) — 100% Rust",
-      desc: "Giao diện trực quan kiểu Windows 10/11 với biểu đồ 60 giây thời gian thực cho CPU (hỗ trợ từng nhân), Bộ nhớ & ZRAM, Ổ đĩa (SMART/nhiệt độ), Mạng và GPU.",
+      alt: "Trình quản lý tác vụ CaramOS viết bằng Rust",
+      title: "Trình quản lý tác vụ bản địa (caramos-task-manager)",
+      desc: "Biểu đồ theo dõi 60 giây theo thời gian thực cho CPU, RAM/ZRAM, ổ đĩa (SMART), mạng và GPU; đo RAM thực theo PSS.",
       bullets: [
-        "Gom nhóm tiến trình thông minh theo ứng dụng (Firefox ESR, GNOME Shell...), đo RAM thực (PSS) và kết thúc tác vụ an toàn",
-        "Quản lý ứng dụng khởi động cùng máy (Autostart) và kiểm tra dịch vụ nền ZRAM / earlyoom / PipeWire / CUPS",
-        "Nút Dồn RAM ngay 1 chạm cùng gói cảm biến lm-sensors & smartmontools tích hợp sẵn",
+        "Gom nhóm tiến trình theo ứng dụng (Firefox ESR, GNOME Shell...) để dễ theo dõi",
+        "Quản lý ứng dụng khởi động cùng máy và kiểm tra nhanh dịch vụ nền",
+        "Nút Dồn RAM (drop cache / nén ZRAM) dành cho máy 4 GB RAM",
       ],
     },
     "driver-check": {
       img: "/assets/screenshots/driver-check.webp",
-      alt: "Giao diện Kiểm tra Driver CaramOS",
-      title: "Kiểm tra Driver & Máy in tự động",
-      desc: "Tự động rà soát 6 nhóm phần cứng cốt lõi (Wi-Fi, Mạng dây, Đồ họa, Âm thanh, Bluetooth, Webcam) cùng máy in USB và đầu đọc vân tay.",
+      alt: "Ứng dụng Kiểm tra Driver CaramOS",
+      title: "Kiểm tra Driver & Chẩn đoán hệ thống (Doctor)",
+      desc: "Tự động kiểm tra Wi-Fi, đồ họa NVIDIA/AMD/Intel, âm thanh, Bluetooth và máy in USB; tích hợp sẵn nút Doctor để rà lỗi dịch vụ nền trong một cú nhấp.",
       bullets: [
-        "Nhận diện tức thì GPU NVIDIA/AMD/Intel, Wi-Fi Broadcom/Realtek và Secure Boot",
-        "Hỗ trợ cắm-là-in cho 25 dòng máy in Canon CAPT (bao gồm LBP2900/3000)",
-        "Tự động xuất báo cáo phần cứng ẩn danh gửi thẳng đội ngũ hỗ trợ",
+        "Hỗ trợ nhận diện và cài nhanh driver cho 25 mẫu Canon CAPT (LBP2900/3000...)",
+        "Nút Doctor chạy `caramos-ui doctor` ngay trên giao diện và cho phép sao chép kết quả",
+        "Xuất báo cáo phần cứng đã ẩn thông tin nhạy cảm để gửi hỗ trợ",
       ],
     },
     "update-center": {
       img: "/assets/screenshots/update-center.webp",
-      alt: "Giao diện Trung tâm Cập nhật CaramOS",
-      title: "Trung tâm Cập nhật OTA hợp nhất",
-      desc: "Cập nhật đồng bộ bản vá CaramOS theo đúng phiên bản (Desktop / Education / Server), gói bảo mật Debian 13 và ứng dụng Flathub trong 1 giao diện.",
+      alt: "Trung tâm Cập nhật OTA CaramOS",
+      title: "Trung tâm Cập nhật OTA có điểm khôi phục tự động",
+      desc: "Tách riêng gói cập nhật OTA theo từng phiên bản (Desktop / Education / Server), kiểm tra SHA-256 bắt buộc và tự tạo snapshot cấu hình trước khi giải nén.",
       bullets: [
-        "Bắt buộc kiểm tra mã băm SHA-256 trước khi giải nén bản cập nhật OTA",
-        "Cơ chế kiểm tra nền thông minh: tôn trọng pin, mạng 4G đo lưu lượng và dung lượng đĩa",
-        "Hỗ trợ chuyển đổi kênh Ổn định (stable) và Thử nghiệm (testing)",
+        "Kiểm tra chéo phiên bản trong /etc/caramos-edition để không ghi đè nhầm bản",
+        "Tự chạy `caramos-ui snapshot create --label pre-ota` trước khi áp dụng OTA",
+        "Gộp cập nhật gói bảo mật Debian 13 và ứng dụng Flatpak trong cùng cửa sổ",
       ],
     },
     "control-center": {
       img: "/assets/screenshots/control-center-dark.webp",
-      alt: "Bảng điều khiển nhanh Control Center CaramOS",
-      title: "Bảng điều khiển nhanh & Đổi chế độ Sáng/Tối",
-      desc: "Gom gọn âm lượng, Wi-Fi, mạng dây, Bluetooth, chế độ Tối, Ánh sáng đêm, Chế độ nguồn và bố cục thanh tác vụ ngay góc phải màn hình.",
+      alt: "Bảng điều khiển nhanh Sáng/Tối CaramOS",
+      title: "Bảng điều khiển nhanh & Đồng bộ màu nhấn",
+      desc: "Gom Wi-Fi, Bluetooth, âm lượng, chế độ Sáng/Tối, Ánh sáng đêm và nút chuyển thanh tác vụ Giữa ↔ Trái ngay góc phải màn hình.",
       bullets: [
-        "Chuyển Sáng ↔ Tối tức thì đồng bộ toàn bộ thanh tác vụ 3 cụm đảo nổi và ứng dụng",
-        "Chuyển bố cục thanh tác vụ Giữa ↔ Trái và tùy chỉnh màu nhấn CaramOS",
-        "Chụp màn hình, khóa máy và tắt nguồn nhanh chỉ bằng 1 cú nhấp",
+        "Chuyển Sáng ↔ Tối đồng bộ giữa GNOME Shell, thanh đảo nổi và ứng dụng GTK4",
+        "Tùy chỉnh màu nhấn thực vật Việt Nam trong `caramos-settings`",
+        "Tự chọn GSK_RENDERER phù hợp phần cứng trên máy GPU đời cũ",
       ],
     },
     help: {
       img: "/assets/screenshots/help-form.webp",
       alt: "Ứng dụng Góp ý và Hỗ trợ CaramOS",
-      title: "Góp ý & Hỗ trợ (?) — Không cần tài khoản GitHub",
-      desc: "Gửi báo lỗi, nhờ hỗ trợ driver hoặc đề xuất tính năng ngay từ biểu tượng ? trên thanh tác vụ và theo dõi phản hồi ngay trong máy.",
+      title: "Gửi báo lỗi & Theo dõi phiếu không cần GitHub",
+      desc: "Nhấn biểu tượng ? trên thanh tác vụ để gửi báo lỗi hoặc yêu cầu hỗ trợ driver; hệ thống trả về mã phiếu theo dõi trực tiếp.",
       bullets: [
-        "Tự động đính kèm thông số phần cứng & nhật ký đã ẩn danh thông tin cá nhân",
-        "Cấp mã phiếu theo dõi (ví dụ #12) và tự báo thông báo khi có phản hồi mới",
-        "Kết nối bảo mật qua Cổng Báo lỗi CaramOS trên Cloudflare Pages",
+        "Tự ẩn danh tên người dùng/hostname/địa chỉ nội bộ trong nhật ký gửi đi",
+        "Theo dõi trạng thái mở/đã trả lời qua cổng web caramos-report.pages.dev",
+        "Không yêu cầu đăng nhập tài khoản GitHub",
       ],
     },
     boot: {
       img: "/assets/screenshots/boot-menu.webp",
-      alt: "Màn hình khởi động GRUB và Limine CaramOS",
-      title: "Khởi động đồ họa Hoa Sen & Terminal Ghostty",
-      desc: "Giao diện khởi động tiếng Việt đồng bộ với nền tối hoa sen vàng (hỗ trợ GRUB2 và Limine thử nghiệm) cùng Terminal Ghostty tối ưu tiếng Việt.",
+      alt: "Menu khởi động GRUB và Limine CaramOS",
+      title: "Menu khởi động BIOS + UEFI & Cứu hộ tự động",
+      desc: "Hỗ trợ khởi động song song Legacy BIOS và UEFI (GRUB2 mặc định, tùy chọn Limine), có sẵn mục đồ họa tương thích (nomodeset) và chế độ an toàn cho máy cũ.",
       bullets: [
-        "Hỗ trợ Hybrid BIOS + UEFI và tự nhận phân vùng Windows chạy song song",
-        "Terminal Ghostty tăng tốc GPU, tự dự phòng mượt sang GNOME Console / xfce4-terminal",
-        "Tự tắt bộ gõ Telex khi gõ mật khẩu sudo / su / passwd để không bao giờ sai dấu",
+        "Tự động xuất nhật ký ra cổng serial để CI kiểm thử boot trên QEMU trước khi phát hành",
+        "Bộ đếm `caramos-boot-success` mở menu cứu hộ 10 giây nếu lần khởi động trước gặp sự cố",
+        "Bản Server dùng giao diện GRUB văn bản + serial console, không ẩn log nhân Linux",
       ],
     },
   };
 
-  const galleryBtns = document.querySelectorAll("[data-gallery]");
+  const galleryTabs = document.querySelectorAll(".gallery-tab");
   const galleryImg = document.getElementById("gallery-img");
   const galleryTitle = document.getElementById("gallery-title");
   const galleryDesc = document.getElementById("gallery-desc");
   const galleryBullets = document.getElementById("gallery-bullets");
 
-  galleryBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.getAttribute("data-gallery");
-      const item = key && GALLERY_DATA[key];
-      if (!item || !galleryImg || !galleryTitle || !galleryDesc || !galleryBullets) return;
-
-      galleryBtns.forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
-      });
+  function renderShot(key) {
+    const item = SHOTS[key];
+    if (!item || !galleryImg) return;
+    galleryImg.classList.add("swapping");
+    window.setTimeout(() => {
       galleryImg.src = item.img;
       galleryImg.alt = item.alt;
-      galleryTitle.textContent = item.title;
-      galleryDesc.textContent = item.desc;
-      galleryBullets.textContent = "";
-      item.bullets.forEach((text) => {
+      galleryImg.classList.remove("swapping");
+    }, REDUCED_MOTION ? 0 : 110);
+
+    if (galleryTitle) galleryTitle.textContent = item.title;
+    if (galleryDesc) galleryDesc.textContent = item.desc;
+    if (galleryBullets) {
+      galleryBullets.innerHTML = "";
+      item.bullets.forEach((txt) => {
         const li = document.createElement("li");
-        li.textContent = text;
+        li.textContent = txt;
         galleryBullets.appendChild(li);
       });
-    });
-  });
+    }
 
-  // 5. Tabs hướng dẫn cài đặt
-  const installBtns = document.querySelectorAll("[data-install-tab]");
-  const installPanels = {
-    usb: document.getElementById("install-panel-usb"),
-    lan: document.getElementById("install-panel-lan"),
-    sha: document.getElementById("install-panel-sha"),
+    galleryTabs.forEach((btn) => {
+      const active = btn.getAttribute("data-shot") === key;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  galleryTabs.forEach((btn) => {
+    btn.addEventListener("click", () => renderShot(btn.getAttribute("data-shot")));
+  });
+  renderShot("desktop");
+
+  // 8. Terminal tương tác cho các công cụ Rust thật
+  const TERM_DEMOS = {
+    doctor: {
+      cmd: "caramos-ui doctor",
+      output: `$ caramos-ui doctor
+
+CaramOS Doctor — desktop (0.1.2-rc.3) · Đã cài đặt · Kernel 6.12.22-amd64
+Tổng kết: 7 đạt · 0 cảnh báo · 0 lỗi
+
+  [ĐẠT] Bộ nhớ ảo ZRAM / Swap — Đang hoạt động
+  [ĐẠT] Dung lượng phân vùng gốc (/) — Phân vùng / đã dùng 28%
+  [ĐẠT] Dịch vụ nền systemd — 0 dịch vụ lỗi
+  [ĐẠT] Quản lý mạng (NetworkManager) — active
+  [ĐẠT] Trình đăng nhập GDM3 (GNOME Wayland) — active
+  [ĐẠT] Bộ gõ Tiếng Việt (Fcitx5 + GTK_IM_MODULE) — fcitx5=true, GTK_IM_MODULE=fcitx: true
+  [ĐẠT] Hệ thống âm thanh PipeWire — Đã cài sẵn`,
+    },
+    snapshot: {
+      cmd: "sudo caramos-ui snapshot list",
+      output: `$ sudo caramos-ui snapshot create --label pre-ota
+✔ Đã tạo điểm khôi phục '1798796400-pre-ota' (14 tệp, phạm vi: system).
+
+$ sudo caramos-ui snapshot list
+  • 1798796400-pre-ota  [system]  14 tệp  (unix=1798796400)
+  • 1798710200-manual   [system]  14 tệp  (unix=1798710200)
+
+$ sudo caramos-ui snapshot restore latest
+✔ Đã khôi phục 14 tệp cấu hình từ điểm 'latest'.`,
+    },
+    freeze: {
+      cmd: "sudo caramos-freeze status",
+      output: `$ sudo caramos-freeze status
+Trạng thái hiện tại : ĐANG ĐÓNG BĂNG (overlayfs)
+Vùng đệm đang dùng  : disk-image (/var/lib/caramos-freeze/scratch.img · 4 GiB)
+Giữ ~/Bai-tap       : CÓ (bền vững qua cả frozen, thaw-once và thawed)
+Lần khởi động tới   : frozen
+
+# Mở băng đúng 1 phiên để cập nhật rồi tự đóng băng lại:
+$ sudo caramos-freeze thaw-once && sudo reboot`,
+    },
+    server: {
+      cmd: "sudo caramos-server audit",
+      output: `$ sudo caramos-server audit
+
+  CaramOS Server Security & Health Audit — Điểm: 100/100 (8/8 đạt)
+
+  [ĐẠT] OpenSSH khóa đăng nhập root (no)
+  [ĐẠT] Tường lửa UFW (active — mở 22/tcp, 9090/tcp)
+  [ĐẠT] Chống dò mật khẩu Fail2ban (active — backend=systemd)
+  [ĐẠT] Cập nhật bảo mật tự động (active)
+  [ĐẠT] Dịch vụ nền systemd (0 lỗi)
+  [ĐẠT] Dung lượng phân vùng gốc / (18%)`,
+    },
   };
 
-  installBtns.forEach((btn) => {
+  const termOutput = document.getElementById("terminal-output");
+  const termTabs = document.querySelectorAll(".term-tab");
+  const termCopyBtn = document.getElementById("term-copy-btn");
+  let activeTermKey = "doctor";
+
+  function renderTerminal(key) {
+    const demo = TERM_DEMOS[key];
+    if (!demo || !termOutput) return;
+    activeTermKey = key;
+    termOutput.textContent = demo.output;
+    termTabs.forEach((btn) => {
+      const active = btn.getAttribute("data-term") === key;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  termTabs.forEach((btn) => {
+    btn.addEventListener("click", () => renderTerminal(btn.getAttribute("data-term")));
+  });
+  if (termCopyBtn) {
+    termCopyBtn.addEventListener("click", async () => {
+      const cmd = TERM_DEMOS[activeTermKey]?.cmd || "";
+      if (!cmd) return;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        termCopyBtn.textContent = "Đã chép";
+        window.setTimeout(() => {
+          termCopyBtn.textContent = "Chép lệnh";
+        }, 1600);
+      } catch {
+        termCopyBtn.textContent = "Không chép được";
+      }
+    });
+  }
+  renderTerminal("doctor");
+
+  // 9. Tab hướng dẫn cài đặt + nút sao chép
+  const installTabs = document.querySelectorAll(".install-tab");
+  const installPanels = {
+    usb: document.getElementById("install-panel-usb"),
+    sha: document.getElementById("install-panel-sha"),
+    pxe: document.getElementById("install-panel-pxe"),
+  };
+
+  installTabs.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const key = btn.getAttribute("data-install-tab");
-      installBtns.forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
+      const key = btn.getAttribute("data-install");
+      installTabs.forEach((t) => {
+        const active = t.getAttribute("data-install") === key;
+        t.classList.toggle("active", active);
+        t.setAttribute("aria-selected", String(active));
       });
       Object.entries(installPanels).forEach(([k, panel]) => {
         if (panel) panel.hidden = k !== key;
@@ -208,74 +420,70 @@
     });
   });
 
-  // 6. Nút sao chép câu lệnh 1 chạm
-  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+  document.querySelectorAll(".copy-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const targetId = btn.getAttribute("data-copy-target");
-      const codeEl = targetId && document.getElementById(targetId);
-      if (!codeEl) return;
+      const el = targetId ? document.getElementById(targetId) : null;
+      if (!el) return;
       try {
-        await navigator.clipboard.writeText(codeEl.textContent || "");
-        const prev = btn.textContent;
-        btn.textContent = "Đã chép ✓";
-        setTimeout(() => {
-          btn.textContent = prev || "Sao chép";
-        }, 1800);
+        await navigator.clipboard.writeText(el.textContent.trim());
+        btn.textContent = "Đã chép";
+        window.setTimeout(() => {
+          btn.textContent = "Sao chép";
+        }, 1600);
       } catch {
-        btn.textContent = "Hãy bôi đen chép";
+        btn.textContent = "Lỗi sao chép";
       }
     });
   });
 
-  // 7. Tự động đồng bộ liên kết tải ISO & SHA-256 từ GitHub Releases mới nhất
+  // 10. Tự đồng bộ trạng thái bản phát hành thật từ GitHub Releases API (xử lý minh bạch khi rỗng)
   function formatGiB(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return "";
     const gib = bytes / (1024 * 1024 * 1024);
     if (gib >= 1) return `${gib.toFixed(2)} GiB`;
-    return `${Math.round(bytes / (1024 * 1024))} MiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(0)} MiB`;
   }
 
   async function hydrateLatestRelease() {
+    const summaryEl = document.getElementById("release-summary");
+    const emptyState = document.getElementById("release-empty-state");
+    const readyState = document.getElementById("release-ready-state");
+    const heroStatus = document.getElementById("hero-status-text");
+
     try {
-      const resp = await fetch(RELEASES_API, {
+      const res = await fetch(RELEASES_API, {
         headers: { Accept: "application/vnd.github+json" },
       });
-      if (!resp.ok) return;
-      const list = await resp.json();
-      if (!Array.isArray(list) || list.length === 0) return;
-      const published = list.filter((r) => r && !r.draft);
-      const data =
-        published.find((r) => Array.isArray(r.assets) && r.assets.length > 0) || published[0];
-      if (!data) return;
-      const tag = String(data.tag_name || "").replace(/^v/i, "") || "0.1.1";
-      const isTesting =
-        Boolean(data.prerelease) || /-/i.test(tag) || tag === "0.1.0" || tag === "0.1.1";
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const list = await res.json();
+      const published = Array.isArray(list) ? list.filter((r) => r && !r.draft) : [];
+      const data = published.find((r) => Array.isArray(r.assets) && r.assets.length > 0) || published[0];
+
+      if (!data) {
+        if (emptyState) emptyState.hidden = false;
+        if (readyState) readyState.hidden = true;
+        if (summaryEl) {
+          summaryEl.textContent =
+            "Hiện chưa có bản Pre-release công khai. Nhóm phát triển đang kiểm thử nội bộ và sẽ mở tải ngay khi cả 3 bản đạt chuẩn boot + cài đặt.";
+        }
+        return;
+      }
+
+      const tag = data.tag_name || "";
+      const isPre = Boolean(data.prerelease);
+      const label = isPre ? "Pre-release (Đạt chuẩn cơ bản)" : "Bản phát hành";
+
+      if (emptyState) emptyState.hidden = true;
+      if (readyState) readyState.hidden = false;
+      if (heroStatus) {
+        heroStatus.textContent = `${tag} · ${label} · Debian 13 (Trixie)`;
+      }
+      if (summaryEl) {
+        summaryEl.textContent = `Bản mới nhất hiện có: ${tag} (${label}). Luôn kiểm tra mã băm SHA-256 trước khi ghi ra USB.`;
+      }
+
       const assets = Array.isArray(data.assets) ? data.assets : [];
-
-      const pill = document.getElementById("release-pill-text");
-      if (pill) {
-        pill.textContent = isTesting
-          ? `CaramOS ${tag} · Đang thử nghiệm (Testing) · Debian 13`
-          : `CaramOS ${tag} · Debian 13 · 100% Rust`;
-      }
-      const verLabel = document.getElementById("download-version-label");
-      if (verLabel) verLabel.textContent = isTesting ? `${tag} (Testing)` : tag;
-      const statusNote = document.getElementById("download-status-note");
-      if (statusNote) {
-        const label = isTesting ? "Bản thử nghiệm mới nhất" : "Bản phát hành mới nhất";
-        statusNote.textContent = isTesting
-          ? `${label}: ${tag} (Pre-release). Khuyên dùng trên máy ảo hoặc Live USB, chưa khuyến nghị cài làm máy chính. Luôn kiểm tra mã .sha256 trước khi ghi USB.`
-          : `${label}: ${tag}. Luôn kiểm tra mã .sha256 trước khi ghi USB.`;
-      }
-      const cmdLan = document.getElementById("cmd-lan");
-      if (cmdLan) {
-        cmdLan.textContent = `sudo caramos-netboot serve --iso ./CaramOS-${tag}-education-debian-trixie-amd64.iso --lab-prefix phongmay-`;
-      }
-      const cmdSha = document.getElementById("cmd-sha");
-      if (cmdSha) {
-        cmdSha.textContent = `sha256sum -c CaramOS-${tag}-desktop-debian-trixie-amd64.iso.sha256`;
-      }
-
       ["desktop", "education", "server"].forEach((ed) => {
         const isoAsset = assets.find(
           (a) =>
@@ -315,7 +523,12 @@
         }
       });
     } catch {
-      // Giữ liên kết dự phòng tới GitHub Releases khi ngoại tuyến
+      if (emptyState) emptyState.hidden = false;
+      if (readyState) readyState.hidden = true;
+      if (summaryEl) {
+        summaryEl.textContent =
+          "Không đọc được danh sách phát hành từ GitHub lúc này. Bạn có thể kiểm tra trực tiếp trên trang Releases của kho mã nguồn.";
+      }
       ["desktop", "education", "server"].forEach((ed) => {
         const dlBtn = document.getElementById(`dl-btn-${ed}`);
         if (dlBtn && !dlBtn.href) dlBtn.href = FALLBACK_URL;
