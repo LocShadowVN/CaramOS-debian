@@ -1,28 +1,38 @@
 :root {
-  --bg: #f7f3e9;
-  --fg: #1d231c;
-  --card: #fefdf7;
-  --line: rgba(31, 79, 50, 0.14);
-  --muted: #545f53;
-  --green-900: #1f4f32;
-  --green-800: #286340;
-  --green-700: #2f7148;
-  --orange: #f59e21;
+  --bg: #faf8f2;
+  --fg: #1a1712;
+  --card: #ffffff;
+  --line: #e2dacb;
+  --muted: #5c554a;
+  --topbar-bg: #1d1a14;
+  --gold: #f9a825;
+  --gold-hover: #e3930e;
+  --gold-ink: #1a1406;
+  --gold-text: #965700;
+  --gold-soft: #fef5e0;
+  --gold-border: #efc663;
+  --green-700: #1d5d39;
+  --orange: #f9a825;
   --red: #b3412a;
-  --radius: 16px;
+  --radius: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111813;
-    --fg: #eef3ec;
-    --card: #18231c;
-    --line: rgba(214, 230, 217, 0.14);
-    --muted: #a2b1a3;
-    --green-900: #122f1e;
-    --green-800: #2f7148;
-    --green-700: #4ba16e;
-    --orange: #f7ad3b;
+    --bg: #12110e;
+    --fg: #f4f0e6;
+    --card: #1e1c17;
+    --line: #302c24;
+    --muted: #a69e90;
+    --topbar-bg: #181611;
+    --gold: #f9a825;
+    --gold-hover: #fbbb4c;
+    --gold-ink: #171206;
+    --gold-text: #f9ba4a;
+    --gold-soft: rgba(249, 168, 37, 0.14);
+    --gold-border: rgba(249, 168, 37, 0.36);
+    --green-700: #66cb8d;
+    --orange: #f9ba4a;
     --red: #e5806b;
   }
 }
@@ -44,9 +54,10 @@ body {
 }
 
 .topbar {
-  background: var(--green-900);
-  color: #fffaf0;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+  background: var(--topbar-bg);
+  color: #f8f4ea;
+  border-top: 3px solid var(--gold);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .topbar-inner {
@@ -65,16 +76,15 @@ body {
   gap: 12px;
 }
 
-.brand-badge {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  color: #f4f7f5;
-  display: grid;
-  place-items: center;
+.brand-logo {
+  width: 38px;
+  height: 38px;
   flex-shrink: 0;
+  display: block;
+}
+
+.wm-caram {
+  color: var(--gold);
 }
 
 .topbar h1 {
@@ -95,19 +105,20 @@ body {
 }
 
 .tab {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fffaf0;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  padding: 7px 15px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f0e6;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  padding: 7px 14px;
   font-weight: 600;
   font-size: 0.88rem;
   cursor: pointer;
 }
 
 .tab.active {
-  background: #fffaf0;
-  color: #1f4f32;
+  background: var(--gold);
+  color: var(--gold-ink);
+  border-color: var(--gold);
 }
 
 main {
@@ -186,8 +197,8 @@ main {
 }
 
 .kind-pill input:checked + span {
-  border-color: var(--green-700);
-  background: color-mix(in srgb, var(--green-700) 11%, var(--card));
+  border-color: var(--gold);
+  background: var(--gold-soft);
 }
 
 .field {
@@ -221,8 +232,8 @@ textarea {
 
 input[type="text"]:focus,
 textarea:focus {
-  outline: 2px solid var(--green-700);
-  border-color: var(--green-700);
+  outline: 2px solid var(--gold);
+  border-color: var(--gold);
 }
 
 .grid-2 {
@@ -271,8 +282,8 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
-  padding: 9px 20px;
+  border-radius: 8px;
+  padding: 9px 18px;
   font: inherit;
   font-weight: 700;
   text-decoration: none;
@@ -281,8 +292,13 @@ textarea:focus {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--green-800), var(--green-700));
-  color: #ffffff;
+  background: var(--gold);
+  color: var(--gold-ink);
+  border-color: rgba(122, 72, 0, 0.24);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--gold-hover);
 }
 
 .btn-primary:disabled {
