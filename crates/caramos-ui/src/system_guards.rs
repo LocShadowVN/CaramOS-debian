@@ -1368,6 +1368,7 @@ const OTA_SYS_SYNC_MAP: &[(&str, u32)] = &[
     ("etc/plymouth/plymouthd.conf", 0o644),
     ("etc/xdg/mimeapps.list", 0o644),
     ("etc/skel/.face", 0o644),
+    ("etc/fail2ban/jail.d/60-caramos-sshd.conf", 0o644),
     (
         "usr/share/icons/Tela-circle/scalable/apps/caramos-logo.svg",
         0o644,

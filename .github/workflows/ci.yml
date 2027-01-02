@@ -319,7 +319,6 @@ jobs:
             usr/lib/systemd/system/grub-common.service.d/caramos-boot-success.conf \
             usr/lib/systemd/system/caramos-apt-refresh.service \
             usr/lib/systemd/system/caramos-apt-refresh.timer \
-            etc/default/grub.d/60-caramos.cfg \
             etc/kernel/postinst.d/99-caramos-limine \
             etc/kernel/postrm.d/99-caramos-limine \
             etc/caramos-report-url; do
@@ -331,6 +330,10 @@ jobs:
               cp -L "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
+          if [ "${EDITION}" != "server" ] && [ -e "config/includes.chroot/etc/default/grub.d/60-caramos.cfg" ]; then
+            mkdir -p "work/ota-stage/etc/default/grub.d"
+            cp -L "config/includes.chroot/etc/default/grub.d/60-caramos.cfg" "work/ota-stage/etc/default/grub.d/60-caramos.cfg"
+          fi
           if [ "${EDITION}" != "server" ] && [ -e "config/includes.chroot/usr/share/polkit-1/actions/org.caramos.policy" ]; then
             mkdir -p "work/ota-stage/usr/share/polkit-1/actions"
             cp -L "config/includes.chroot/usr/share/polkit-1/actions/org.caramos.policy" "work/ota-stage/usr/share/polkit-1/actions/org.caramos.policy"
@@ -389,6 +392,11 @@ jobs:
             cp -rL "config/includes.edition/${EDITION}/." work/ota-stage/
             if [ "${EDITION}" = "desktop" ]; then
               rm -f work/ota-stage/etc/gdm3/daemon.conf
+            fi
+            if [ -d "work/ota-stage/etc/fail2ban" ]; then
+              mkdir -p work/ota-stage/usr/share/caramos/ota-sys/etc
+              rm -rf work/ota-stage/usr/share/caramos/ota-sys/etc/fail2ban
+              mv work/ota-stage/etc/fail2ban work/ota-stage/usr/share/caramos/ota-sys/etc/fail2ban
             fi
           fi
           chmod 755 work/ota-stage/usr/local/bin/caramos-*

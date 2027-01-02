@@ -8,11 +8,11 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="CaramOS — Debian 13 (Trixie) · Lõi công cụ Rust">
   <meta property="og:description" content="Hệ điều hành Linux tiếng Việt mã nguồn mở (GPL-3.0), ba phiên bản Desktop, Education và Server, kiểm thử công khai và minh bạch giới hạn thực tế.">
-  <meta property="og:image" content="/assets/caramos-vietnam-banner.jpg">
+  <meta property="og:image" content="/assets/screenshots/desktop-light.webp">
   <link rel="icon" type="image/svg+xml" href="/assets/caramos-icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <script>document.documentElement.classList.add('js');</script>
 </head>
@@ -20,14 +20,14 @@
   <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
   <a class="skip-link" href="#main-content">Bỏ qua tới nội dung chính</a>
 
-  <!-- Thanh thông báo trạng thái thử nghiệm trung thực -->
+  <!-- Thanh trạng thái thử nghiệm trung thực -->
   <div class="testing-banner" role="status">
     <div class="container testing-banner-inner">
       <span class="testing-pill">TESTING</span>
       <p>
-        <strong>Đang trong giai đoạn thử nghiệm:</strong> Các bản phát hành cũ đã được dọn sạch để kiểm định lại từ đầu.
-        Bản cài đặt chỉ mở tải trở lại khi vượt qua bài kiểm tra boot BIOS/UEFI và cài đặt thực tế.
-        Nếu cần dùng ổn định hằng ngày, hãy dùng <a href="https://caramos.vietnamlinuxfamily.net/" target="_blank" rel="noopener">CaramOS gốc (VNLF)</a>.
+        <strong>Đang trong giai đoạn thử nghiệm:</strong> Toàn bộ bản pre-release cũ đã được gỡ bỏ để kiểm định lại từ đầu.
+        Ảnh ISO chỉ mở tải công khai sau khi vượt qua bài kiểm tra boot QEMU BIOS/UEFI và cài đặt thực tế.
+        Cần dùng ổn định hằng ngày, hãy chọn <a href="https://caramos.vietnamlinuxfamily.net/" target="_blank" rel="noopener">CaramOS gốc (VNLF)</a>.
       </p>
     </div>
   </div>
@@ -36,9 +36,18 @@
   <header class="site-header" id="site-header">
     <div class="container nav-inner">
       <a class="brand-link" href="#top" aria-label="Trang chủ CaramOS">
-        <img class="brand-icon" src="/assets/caramos-icon.svg" alt="" width="28" height="28">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <path d="M16 3.5c2.2 4.3 2.5 7.4 0 11.2-2.5-3.8-2.2-6.9 0-11.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M27.9 12.1c-4.7.8-7.7 0-10.7-3.4 4.3-1.2 7.2-.1 10.7 3.4Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" transform="rotate(0 16 16)"/>
+            <path d="M23.4 26.1c-2.8-3.9-3.6-6.9-2-11.2 3.4 2.9 4.2 6.1 2 11.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M8.6 26.1c-2.2-5.1-1.4-8.3 2-11.2 1.6 4.3.8 7.3-2 11.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M4.1 12.1c3.5-3.5 6.4-4.6 10.7-3.4-3 3.4-6 4.2-10.7 3.4Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <circle cx="16" cy="16.2" r="1.7" fill="currentColor"/>
+          </svg>
+        </span>
         <span class="brand-name">CaramOS</span>
-        <span class="edition-pill">Debian 13 · Rust</span>
+        <span class="edition-tag">Debian 13 · Rust</span>
       </a>
 
       <nav class="primary-nav" id="primary-nav" aria-label="Điều hướng chính">
@@ -46,17 +55,23 @@
         <a href="#giao-dien">Ảnh thực tế</a>
         <a href="#cong-cu">Công cụ Rust</a>
         <a href="#phong-may">Phòng máy</a>
-        <a href="#thuc-te">Thực tế sử dụng</a>
-        <a href="#tai-ve">Trạng thái tải</a>
+        <a href="#thuc-te">Thực tế</a>
+        <a href="#tai-ve">Phát hành</a>
       </nav>
 
       <div class="nav-actions">
-        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Đổi giao diện Sáng hoặc Tối" title="Đổi Sáng / Tối">
-          <span id="theme-icon" aria-hidden="true">🌙</span>
+        <button id="theme-toggle" class="icon-btn theme-btn" type="button" aria-label="Đổi giao diện Sáng hoặc Tối" title="Đổi Sáng / Tối">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.2"/>
+            <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.4 14.6A8.5 8.5 0 0 1 9.4 3.6a8.5 8.5 0 1 0 11 11Z"/>
+          </svg>
         </button>
         <a class="btn btn-primary btn-sm nav-cta" href="#tai-ve">Trạng thái ISO</a>
         <button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Mở menu điều hướng">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
       </div>
     </div>
@@ -65,76 +80,99 @@
   <main id="main-content">
     <!-- 1. HERO -->
     <section id="top" class="hero">
-      <div class="hero-ambient" aria-hidden="true">
-        <span class="ambient-orb orb-forest"></span>
-        <span class="ambient-orb orb-amber"></span>
-        <span class="ambient-grid"></span>
+      <div class="hero-backdrop" aria-hidden="true">
+        <div class="hero-grid-pattern"></div>
+        <div class="hero-vignette"></div>
       </div>
 
       <div class="container hero-layout">
-        <div class="hero-copy" data-reveal>
-          <div class="eyebrow">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="hero-status-text">Nhánh tái cấu trúc · Debian 13 (Trixie) · GPL-3.0</span>
+        <div class="hero-copy">
+          <div class="eyebrow hero-enter" style="--d: 0ms">
+            <span class="eyebrow-pulse" aria-hidden="true"></span>
+            <span id="hero-status-text">Nhánh thử nghiệm · Debian 13 (Trixie) · GPL-3.0</span>
           </div>
 
-          <h1>
-            Linux tiếng Việt gọn nhẹ,<br>
-            <span class="headline-accent">xây thẳng trên Debian 13</span><br>
-            và bộ công cụ Rust.
+          <h1 class="hero-title">
+            <span class="line-mask"><span class="line-inner" style="--d: 60ms">Linux tiếng Việt gọn nhẹ,</span></span>
+            <span class="line-mask"><span class="line-inner headline-accent" style="--d: 140ms">xây thẳng trên Debian 13</span></span>
+            <span class="line-mask"><span class="line-inner" style="--d: 220ms">và bộ công cụ Rust.</span></span>
           </h1>
 
-          <p class="hero-lead">
-            Nhánh thử nghiệm hạ tầng của CaramOS: tách thành 3 bản cài độc lập cho
-            <strong>máy cá nhân</strong>, <strong>phòng máy trường học</strong> và <strong>máy chủ không giao diện</strong>.
-            Cấu hình sẵn gõ tiếng Việt Fcitx5 Lotus, hỗ trợ máy in Canon LBP2900/3000, đóng băng ổ đĩa không cần phần mềm ngoài
-            và kiểm định bằng bài chạy thật trên QEMU trước khi mở tải.
+          <p class="hero-lead hero-enter" style="--d: 290ms">
+            Tách thành 3 bản cài độc lập cho <strong>máy cá nhân</strong>, <strong>phòng máy trường học</strong> và
+            <strong>máy chủ không giao diện</strong>. Cấu hình sẵn Fcitx5 Lotus, máy in Canon LBP2900/3000,
+            đóng băng ổ đĩa ở tầng initramfs và kiểm thử boot thật bằng QEMU trước khi mở tải.
           </p>
 
-          <div class="hero-ctas">
+          <div class="hero-ctas hero-enter" style="--d: 360ms">
             <a class="btn btn-primary" href="#tai-ve">
               <span>Xem trạng thái phát hành</span>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
             </a>
-            <a class="btn btn-outline" href="#giao-dien">Xem ảnh chụp thực tế</a>
-            <a class="btn btn-ghost" href="https://github.com/LocShadowVN/CaramOS-debian" target="_blank" rel="noopener">Mã nguồn GitHub ↗</a>
+            <a class="btn btn-outline" href="#giao-dien">Ảnh chụp từ QEMU</a>
+            <a class="btn btn-ghost" href="https://github.com/LocShadowVN/CaramOS-debian" target="_blank" rel="noopener">
+              <span>Mã nguồn</span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+            </a>
           </div>
 
-          <dl class="hero-facts">
+          <dl class="hero-facts hero-enter" style="--d: 430ms">
             <div>
               <dt>Nền tảng</dt>
               <dd>Debian 13 Trixie</dd>
             </div>
             <div>
-              <dt>Kiến trúc công cụ</dt>
+              <dt>Hạ tầng công cụ</dt>
               <dd>4 Crate Rust · 0 Python</dd>
             </div>
             <div>
-              <dt>Giấy phép &amp; dữ liệu</dt>
-              <dd>GPL-3.0 · Không thu thập telemetry</dd>
+              <dt>Minh bạch</dt>
+              <dd>GPL-3.0 · 0 Telemetry</dd>
             </div>
           </dl>
         </div>
 
-        <div class="hero-stage" data-reveal data-reveal-delay="120">
-          <div class="device-frame tilt-surface" id="hero-frame">
+        <!-- Khung so sánh Sáng / Tối tương tác bằng ảnh chụp QEMU thật -->
+        <div class="hero-stage hero-enter" style="--d: 180ms">
+          <div class="device-frame" id="hero-frame">
             <div class="device-bar">
-              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <div class="device-title">caramos-desktop · GNOME 48 Wayland</div>
-              <div class="mode-switch" role="tablist" aria-label="Chuyển xem giao diện Sáng hoặc Tối">
-                <button id="hero-light-btn" type="button" class="active" role="tab" aria-selected="true">Sáng</button>
-                <button id="hero-dark-btn" type="button" role="tab" aria-selected="false">Tối</button>
+              <div class="device-meta">
+                <span class="device-indicator" aria-hidden="true"></span>
+                <span class="device-title">caramos-desktop · GNOME 48 Wayland</span>
+              </div>
+
+              <div class="device-controls">
+                <div class="segmented" id="hero-mode-switch" role="tablist" aria-label="Chế độ xem giao diện">
+                  <span class="segmented-thumb" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn" data-compare="light" role="tab" aria-selected="false">Sáng</button>
+                  <button type="button" class="seg-btn active" data-compare="split" role="tab" aria-selected="true">So sánh</button>
+                  <button type="button" class="seg-btn" data-compare="dark" role="tab" aria-selected="false">Tối</button>
+                </div>
+                <button type="button" class="frame-expand-btn" id="hero-expand-btn" aria-label="Phóng to ảnh chụp màn hình" title="Phóng to">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
               </div>
             </div>
 
-            <div class="device-screen">
-              <img id="hero-preview-img" src="/assets/screenshots/first-login.webp" alt="Ảnh chụp màn hình CaramOS chế độ Sáng" width="1280" height="720" loading="eager">
-              <div class="screen-glare" aria-hidden="true"></div>
+            <div class="compare-stage" id="compare-stage" style="--split: 50%;">
+              <img class="compare-img compare-base" src="/assets/screenshots/desktop-light.webp" alt="Ảnh chụp QEMU thật CaramOS Debian 13 Desktop chế độ Sáng" width="1280" height="720" loading="eager">
+              <div class="compare-overlay" aria-hidden="true">
+                <img class="compare-img" src="/assets/screenshots/desktop-dark.webp" alt="" width="1280" height="720" loading="eager">
+              </div>
+
+              <span class="compare-tag compare-tag-left">Sáng</span>
+              <span class="compare-tag compare-tag-right">Tối</span>
+
+              <div class="compare-divider" id="compare-divider" role="slider" tabindex="0" aria-label="Kéo để so sánh giao diện Sáng và Tối" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+                <span class="compare-handle" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18-6-6 6-6M15 6l6 6-6 6"/></svg>
+                </span>
+              </div>
             </div>
 
             <div class="device-foot">
-              <span id="hero-preview-caption">Màn hình sau cài đặt: thanh 3 cụm đảo nổi, App Center và Kiểm tra Driver.</span>
-              <span class="mono-chip">3 cụm đảo · Be Vietnam Pro</span>
+              <span id="hero-preview-caption">Ảnh chụp trực tiếp từ máy ảo QEMU/KVM — kéo thanh giữa để đối chiếu chế độ Sáng và Tối.</span>
+              <span class="mono-chip">1280 × 720 · QEMU/KVM</span>
             </div>
           </div>
         </div>
@@ -148,134 +186,177 @@
           <span class="section-kicker">01 / Kiến trúc 3 phiên bản</span>
           <h2>Một lõi hệ thống chung, ba bản dựng đúng việc</h2>
           <p>
-            Thay vì nhồi mọi thứ vào một ảnh ISO nặng cho cả laptop mới lẫn máy phòng tin học 2 GB RAM,
-            CaramOS tách danh sách gói, cấu hình và kênh cập nhật OTA riêng theo từng mục đích dùng.
+            Thay vì dồn mọi thứ vào một tệp ISO nặng cho cả laptop mới lẫn máy phòng tin học 2 GB RAM,
+            CaramOS tách danh sách gói, cấu hình mặc định và kênh cập nhật OTA riêng theo từng môi trường dùng.
           </p>
         </div>
 
         <div class="editions-grid">
-          <article class="edition-card tilt-surface" data-reveal>
+          <article class="edition-card surface-card" data-reveal>
             <div class="edition-top">
-              <span class="badge badge-forest">Máy cá nhân &amp; Văn phòng</span>
+              <span class="tag-pill">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+                Máy cá nhân &amp; Văn phòng
+              </span>
               <span class="mono-chip">RAM ≥ 4 GB</span>
             </div>
             <h3>CaramOS Desktop</h3>
             <p class="edition-summary">
-              GNOME 48 Wayland tinh gọn (đã lược bỏ các dịch vụ nền ít dùng), bố cục 3 cụm đảo nổi quen thuộc,
-              kèm bộ công cụ văn phòng Việt Nam và chuyển dữ liệu từ Windows.
+              GNOME 48 Wayland tinh gọn với thanh 3 cụm đảo nổi quen thuộc, bộ gõ tiếng Việt sẵn sàng ngay lần mở máy
+              và bộ tiện ích văn phòng Việt Nam.
             </p>
             <ul class="fact-list">
-              <li>Bộ gõ <strong>Fcitx5 Lotus</strong> (Telex/VNI) bật sẵn cả GTK3/GTK4/Firefox</li>
+              <li>Bộ gõ <strong>Fcitx5 Lotus</strong> (Telex/VNI) bật sẵn cả GTK3, GTK4 và Firefox</li>
               <li><strong>CaramOS Looks</strong>: 6 bố cục nhanh (CaramOS, Windows, macOS, Unity...) kèm Hoàn tác</li>
-              <li><strong>Hành chính VN</strong>: chuyển mã TCVN3/VNI ↔ Unicode cho Word/Excel, mẫu Nghị định 30, USB Token PKCS#11</li>
-              <li><strong>Chuyển dữ liệu Windows</strong> chỉ-đọc, phát hiện sớm ổ đĩa đang khóa BitLocker</li>
+              <li><strong>Hành chính VN</strong>: đổi mã TCVN3/VNI ↔ Unicode cho Word/Excel, mẫu Nghị định 30, USB Token PKCS#11</li>
+              <li><strong>Chuyển dữ liệu Windows</strong> chỉ-đọc, phát hiện sớm phân vùng khóa BitLocker</li>
             </ul>
             <div class="edition-meta">
               <code data-iso-meta="desktop">CaramOS-desktop-debian-trixie-amd64.iso</code>
-              <a class="text-link" href="#tai-ve" data-iso-link="desktop">Kiểm tra bản tải →</a>
+              <a class="text-link" href="#tai-ve" data-iso-link="desktop">
+                <span>Kiểm tra bản tải</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </a>
             </div>
           </article>
 
-          <article class="edition-card edition-card-highlight tilt-surface" data-reveal data-reveal-delay="80">
+          <article class="edition-card edition-card-featured surface-card" data-reveal data-reveal-delay="80">
             <div class="edition-top">
-              <span class="badge badge-amber">Trường học &amp; Máy cũ</span>
+              <span class="tag-pill">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>
+                Trường học &amp; Máy cũ
+              </span>
               <span class="mono-chip">RAM ≥ 2 GB</span>
             </div>
             <h3>CaramOS Education</h3>
             <p class="edition-summary">
-              XFCE 3 cụm đảo nổi nhẹ RAM, tích hợp sẵn đóng băng ổ đĩa ở tầng initramfs và phát cài đặt
+              XFCE 3 cụm đảo nổi nhẹ RAM, tích hợp đóng băng ổ đĩa ở tầng initramfs và phát cài đặt
               đồng loạt qua dây mạng LAN cho phòng máy 30–50 máy.
             </p>
             <ul class="fact-list">
-              <li><strong>Đóng băng ổ đĩa (<code>caramos-freeze</code>)</strong>: dùng Linux OverlayFS, hỗ trợ mở băng 1 lần (<code>thaw-once</code>) để cập nhật</li>
-              <li><strong>Kho Bài tập (<code>~/Bai-tap</code>)</strong>: giữ bền vững bài làm học sinh khi dùng vùng đệm ổ cứng</li>
-              <li><strong>Phát cài qua LAN (<code>caramos-netboot</code>)</strong>: Proxy-DHCP không xung đột router trường, chạy cả BIOS &amp; UEFI</li>
-              <li>Veyon cài tùy chọn 1 chạm trong App Center để không chiếm RAM trên máy cá nhân yếu</li>
+              <li><strong>Đóng băng ổ đĩa (<code>caramos-freeze</code>)</strong>: Linux OverlayFS, hỗ trợ mở băng 1 lần (<code>thaw-once</code>)</li>
+              <li><strong>Kho Bài tập (<code>~/Bai-tap</code>)</strong>: giữ bền vững bài làm học sinh qua mọi chế độ đóng/mở băng</li>
+              <li><strong>Phát cài LAN (<code>caramos-netboot</code>)</strong>: Proxy-DHCP không xung đột router trường, chạy cả BIOS &amp; UEFI</li>
+              <li>Veyon cài tùy chọn 1 chạm trong App Center để không chiếm RAM máy yếu</li>
             </ul>
             <div class="edition-meta">
               <code data-iso-meta="education">CaramOS-education-debian-trixie-amd64.iso</code>
-              <a class="text-link" href="#tai-ve" data-iso-link="education">Kiểm tra bản tải →</a>
+              <a class="text-link" href="#tai-ve" data-iso-link="education">
+                <span>Kiểm tra bản tải</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </a>
             </div>
           </article>
 
-          <article class="edition-card tilt-surface" data-reveal data-reveal-delay="160">
+          <article class="edition-card surface-card" data-reveal data-reveal-delay="160">
             <div class="edition-top">
-              <span class="badge badge-slate">Headless · 0 gói GUI</span>
+              <span class="tag-pill">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg>
+                Headless · 0 gói GUI
+              </span>
               <span class="mono-chip">RAM ≥ 512 MB</span>
             </div>
             <h3>CaramOS Server</h3>
             <p class="edition-summary">
-              Debian 13 không giao diện đồ họa, cài nhanh qua trình TUI viết bằng Rust,
-              quản trị trực quan qua trình duyệt bằng Cockpit và CLI <code>caramos-server</code>.
+              Debian 13 không giao diện đồ họa, cài nhanh qua trình TUI viết bằng Rust, quản trị qua trình duyệt
+              bằng Cockpit và CLI <code>caramos-server</code>.
             </p>
             <ul class="fact-list">
-              <li>Trình cài đặt <strong><code>caramos-server-install</code></strong>: chọn ext4/Btrfs, lấy khóa SSH từ GitHub, cài đặt IP tĩnh</li>
+              <li><strong><code>caramos-server-install</code></strong>: chọn ext4/Btrfs, kéo khóa SSH từ GitHub, thiết lập IP tĩnh</li>
               <li>Cấu hình sẵn <strong>UFW</strong> (22, 9090), <strong>Fail2ban</strong> (journald), <strong>Cockpit (:9090)</strong> và <strong>Podman</strong></li>
-              <li><code>caramos-server audit</code> chấm điểm bảo mật &amp; dịch vụ nền; <code>ota rollback</code> hoàn tác khi cập nhật lỗi</li>
+              <li><code>caramos-server audit</code> chấm điểm bảo mật; <code>ota rollback</code> hoàn tác khi cập nhật lỗi</li>
               <li>Kiêm luôn máy chủ phát cài LAN PXE cho phòng máy Education</li>
             </ul>
             <div class="edition-meta">
               <code data-iso-meta="server">CaramOS-server-debian-trixie-amd64.iso</code>
-              <a class="text-link" href="#tai-ve" data-iso-link="server">Kiểm tra bản tải →</a>
+              <a class="text-link" href="#tai-ve" data-iso-link="server">
+                <span>Kiểm tra bản tải</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </a>
             </div>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- 3. ẢNH CHỤP THỰC TẾ (INTERACTIVE GALLERY) -->
+    <!-- 3. THƯ VIỆN ẢNH CHỤP THẬT TỪ QEMU -->
     <section id="giao-dien" class="section section-tinted">
       <div class="container">
         <div class="section-head" data-reveal>
-          <span class="section-kicker">02 / Giao diện thực tế</span>
-          <h2>Mọi công cụ chính đều chạy ứng dụng bản địa GTK4</h2>
+          <span class="section-kicker">02 / Ảnh chụp thật từ QEMU/KVM</span>
+          <h2>Toàn bộ công cụ chính chạy bản địa GTK4 &amp; Rust</h2>
           <p>
-            Chọn từng màn hình bên dưới để xem ảnh chụp thật từ bản dựng CaramOS — không dùng ảnh dựng giả lập.
+            Mọi ảnh bên dưới đều được chụp trực tiếp từ ảnh ISO CaramOS Debian 13 khởi động trên máy ảo QEMU/KVM —
+            nhấp vào ảnh để phóng to toàn màn hình.
           </p>
         </div>
 
         <div class="gallery-shell" data-reveal>
-          <div class="gallery-nav" role="tablist" aria-label="Danh sách ảnh chụp ứng dụng CaramOS">
-            <button type="button" class="gallery-tab active" data-shot="desktop" role="tab" aria-selected="true">
+          <div class="gallery-nav" role="tablist" aria-label="Danh sách ảnh chụp thực tế CaramOS Debian 13">
+            <button type="button" class="gallery-tab active" data-shot="desktop-light" role="tab" aria-selected="true">
               <span class="tab-idx">01</span>
-              <span class="tab-label">Màn hình nền &amp; 3 đảo nổi</span>
+              <span class="tab-label">Desktop GNOME 48 (Sáng)</span>
+            </button>
+            <button type="button" class="gallery-tab" data-shot="control-center" role="tab" aria-selected="false">
+              <span class="tab-idx">02</span>
+              <span class="tab-label">Chế độ Tối &amp; Điều khiển nhanh</span>
             </button>
             <button type="button" class="gallery-tab" data-shot="app-center" role="tab" aria-selected="false">
-              <span class="tab-idx">02</span>
+              <span class="tab-idx">03</span>
               <span class="tab-label">App Center &amp; Cài .deb</span>
             </button>
             <button type="button" class="gallery-tab" data-shot="task-manager" role="tab" aria-selected="false">
-              <span class="tab-idx">03</span>
-              <span class="tab-label">Trình quản lý tác vụ</span>
+              <span class="tab-idx">04</span>
+              <span class="tab-label">Trình quản lý tác vụ Rust</span>
             </button>
             <button type="button" class="gallery-tab" data-shot="driver-check" role="tab" aria-selected="false">
-              <span class="tab-idx">04</span>
+              <span class="tab-idx">05</span>
               <span class="tab-label">Kiểm tra Driver &amp; Doctor</span>
             </button>
             <button type="button" class="gallery-tab" data-shot="update-center" role="tab" aria-selected="false">
-              <span class="tab-idx">05</span>
+              <span class="tab-idx">06</span>
               <span class="tab-label">Trung tâm Cập nhật OTA</span>
             </button>
-            <button type="button" class="gallery-tab" data-shot="control-center" role="tab" aria-selected="false">
-              <span class="tab-idx">06</span>
-              <span class="tab-label">Bảng điều khiển Sáng/Tối</span>
-            </button>
-            <button type="button" class="gallery-tab" data-shot="help" role="tab" aria-selected="false">
+            <button type="button" class="gallery-tab" data-shot="settings-looks" role="tab" aria-selected="false">
               <span class="tab-idx">07</span>
-              <span class="tab-label">Góp ý &amp; Hỗ trợ (?)</span>
+              <span class="tab-label">Cài đặt &amp; CaramOS Looks</span>
             </button>
-            <button type="button" class="gallery-tab" data-shot="boot" role="tab" aria-selected="false">
+            <button type="button" class="gallery-tab" data-shot="help-center" role="tab" aria-selected="false">
               <span class="tab-idx">08</span>
-              <span class="tab-label">Menu khởi động GRUB/Limine</span>
+              <span class="tab-label">Báo lỗi &amp; Hỗ trợ (?)</span>
+            </button>
+            <button type="button" class="gallery-tab" data-shot="education" role="tab" aria-selected="false">
+              <span class="tab-idx">09</span>
+              <span class="tab-label">Bản Education (XFCE + Đóng băng)</span>
+            </button>
+            <button type="button" class="gallery-tab" data-shot="boot-menu" role="tab" aria-selected="false">
+              <span class="tab-idx">10</span>
+              <span class="tab-label">Menu khởi động GRUB UEFI</span>
             </button>
           </div>
 
           <div class="gallery-viewport">
-            <div class="gallery-frame">
-              <img id="gallery-img" src="/assets/screenshots/island-dock.webp" alt="Thanh tác vụ 3 cụm đảo nổi của CaramOS" loading="lazy">
-            </div>
+            <button type="button" class="gallery-frame" id="gallery-zoom-trigger" aria-label="Phóng to ảnh chụp hiện tại">
+              <img id="gallery-img" src="/assets/screenshots/desktop-light.webp" alt="Ảnh chụp QEMU thật CaramOS Debian 13 Desktop" width="1280" height="720" loading="lazy">
+              <span class="zoom-hint" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>
+                <span>Phóng to</span>
+              </span>
+            </button>
+
             <div class="gallery-info">
-              <h3 id="gallery-title">Thanh tác vụ 3 cụm đảo nổi &amp; Start Menu</h3>
+              <div class="gallery-info-head">
+                <span class="mono-chip" id="gallery-counter">01 / 10</span>
+                <div class="gallery-step-btns">
+                  <button type="button" class="icon-btn icon-btn-sm" id="gallery-prev" aria-label="Ảnh trước">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                  </button>
+                  <button type="button" class="icon-btn icon-btn-sm" id="gallery-next" aria-label="Ảnh tiếp theo">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+                </div>
+              </div>
+              <h3 id="gallery-title">CaramOS Desktop — GNOME 48 Wayland &amp; 3 cụm đảo nổi</h3>
               <p id="gallery-desc"></p>
               <ul id="gallery-bullets" class="fact-list compact"></ul>
             </div>
@@ -292,8 +373,8 @@
             <span class="section-kicker">03 / Kiến trúc Rust Workspace</span>
             <h2>Ít lớp trung gian, dễ kiểm chứng, không còn script Python rời rạc</h2>
             <p>
-              Toàn bộ bộ công cụ dựng ISO, thiết lập Live/Post-Install, kiểm tra sức khỏe hệ thống, đóng băng ổ cứng,
-              phát cài LAN PXE và 8 ứng dụng desktop đều nằm trong một Cargo Workspace thống nhất với
+              Toàn bộ công cụ dựng ISO, thiết lập Live/Post-Install, kiểm tra sức khỏe hệ thống, đóng băng ổ cứng,
+              phát cài LAN PXE và 8 ứng dụng desktop đều biên dịch chung trong một Cargo Workspace với
               <code>#![forbid(unsafe_code)]</code>.
             </p>
 
@@ -304,27 +385,30 @@
               </div>
               <div class="metric-item">
                 <strong><code>caramos-ui snapshot</code></strong>
-                <span>Tự động lưu điểm khôi phục cấu hình trước khi cập nhật OTA (giữ tối đa 5 mốc gần nhất, bỏ qua symlink lạ).</span>
+                <span>Tự tạo điểm khôi phục cấu hình trước khi cập nhật OTA (giữ tối đa 5 mốc gần nhất, kiểm tra chống symlink lạ).</span>
               </div>
               <div class="metric-item">
                 <strong><code>caramos-capt</code></strong>
-                <span>Giả lập máy in USB/IP Canon LBP2900 và khớp PPD IEEE 1284 cho 25 mẫu máy in Canon CAPT phổ biến tại Việt Nam.</span>
+                <span>Giả lập máy in USB/IP Canon LBP2900 và ánh xạ PPD IEEE 1284 cho 25 mẫu máy in Canon CAPT phổ biến tại Việt Nam.</span>
               </div>
             </div>
           </div>
 
           <div class="terminal-card" data-reveal data-reveal-delay="100">
             <div class="terminal-top">
-              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <div class="terminal-tabs" role="tablist" aria-label="Ví dụ dòng lệnh công cụ CaramOS">
-                <button type="button" class="term-tab active" data-term="doctor" role="tab" aria-selected="true">doctor</button>
-                <button type="button" class="term-tab" data-term="snapshot" role="tab" aria-selected="false">snapshot</button>
-                <button type="button" class="term-tab" data-term="freeze" role="tab" aria-selected="false">freeze</button>
-                <button type="button" class="term-tab" data-term="server" role="tab" aria-selected="false">server</button>
+              <div class="terminal-meta">
+                <span class="term-prompt-mark" aria-hidden="true">›_</span>
+                <div class="segmented segmented-dark" id="terminal-tabs" role="tablist" aria-label="Ví dụ dòng lệnh công cụ CaramOS">
+                  <span class="segmented-thumb" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn active" data-term="doctor" role="tab" aria-selected="true">doctor</button>
+                  <button type="button" class="seg-btn" data-term="snapshot" role="tab" aria-selected="false">snapshot</button>
+                  <button type="button" class="seg-btn" data-term="freeze" role="tab" aria-selected="false">freeze</button>
+                  <button type="button" class="seg-btn" data-term="server" role="tab" aria-selected="false">server</button>
+                </div>
               </div>
               <button type="button" class="term-copy" id="term-copy-btn">Chép lệnh</button>
             </div>
-            <pre class="terminal-body" id="terminal-output" aria-live="polite"></pre>
+            <div class="terminal-body" id="terminal-output" aria-live="polite"></div>
           </div>
         </div>
       </div>
@@ -334,7 +418,7 @@
     <section id="phong-may" class="section section-tinted">
       <div class="container">
         <div class="section-head" data-reveal>
-          <span class="section-kicker">04 / Triển khai thực tế cho phòng máy</span>
+          <span class="section-kicker">04 / Triển khai cho phòng máy</span>
           <h2>Giải quyết hai việc tốn công nhất của giáo viên Tin học</h2>
           <p>
             Cài mới đồng loạt hàng chục máy bàn cũ và giữ nguyên trạng hệ thống sau mỗi tiết thực hành —
@@ -343,46 +427,46 @@
         </div>
 
         <div class="two-col-cards">
-          <article class="detail-card" data-reveal>
-            <div class="card-tag">Bảo vệ ổ đĩa</div>
-            <h3>Đóng băng ổ đĩa ở tầng initramfs (<code>caramos-freeze</code>)</h3>
+          <article class="detail-card surface-card" data-reveal>
+            <span class="tag-pill">Bảo vệ ổ đĩa · initramfs</span>
+            <h3>Đóng băng ổ đĩa (<code>caramos-freeze</code>)</h3>
             <p>
               Dùng trực tiếp <strong>Linux OverlayFS</strong> có sẵn trong nhân Linux, tương thích cả <code>ext4</code> và <code>btrfs</code>.
-              Mặc định tắt sau khi cài để giáo viên cài xong phần mềm, máy in rồi mới bật bằng 1 cú nhấp.
+              Mặc định tắt sau khi cài để giáo viên cài xong phần mềm, máy in rồi mới bật bằng một cú nhấp.
             </p>
             <ul class="fact-list">
               <li><strong>Vùng đệm Ổ cứng (Disk)</strong>: không ngốn RAM trên máy học sinh 2–4 GB và giữ được thư mục bài tập <code>~/Bai-tap</code>.</li>
-              <li><strong>Mở băng 1 lần (<code>thaw-once</code>)</strong>: cập nhật hệ thống hoặc cài thêm app xong khởi động lại là tự đóng băng lại, đồng thời vẫn giữ nguyên <code>~/Bai-tap</code>.</li>
-              <li><strong>Lối thoát khẩn cấp</strong>: thêm <code>caramos.freeze=off</code> tại menu GRUB/Limine nếu cần cứu hộ.</li>
+              <li><strong>Mở băng 1 lần (<code>thaw-once</code>)</strong>: cập nhật hoặc cài thêm app xong khởi động lại là tự đóng băng lại, vẫn giữ nguyên <code>~/Bai-tap</code>.</li>
+              <li><strong>Lối thoát khẩn cấp</strong>: thêm <code>caramos.freeze=off</code> tại menu GRUB/Limine khi cần cứu hộ.</li>
             </ul>
           </article>
 
-          <article class="detail-card" data-reveal data-reveal-delay="100">
-            <div class="card-tag">Cài đặt qua mạng LAN</div>
-            <h3>Phát cài đặt đồng loạt bằng Proxy-DHCP (<code>caramos-netboot</code>)</h3>
+          <article class="detail-card surface-card" data-reveal data-reveal-delay="100">
+            <span class="tag-pill">Cài đặt qua mạng LAN</span>
+            <h3>Phát cài đồng loạt bằng Proxy-DHCP (<code>caramos-netboot</code>)</h3>
             <p>
-              Chỉ cần 1 máy giáo viên (đang chạy CaramOS hoặc USB Live) nối cùng switch mạng dây với các máy học sinh.
-              Các máy học sinh bật máy, nhấn F12 chọn Network Boot là tự tải ảnh cài qua Gigabit LAN.
+              Chỉ cần 1 máy giáo viên (đang chạy CaramOS hoặc USB Live) nối chung switch mạng dây với các máy học sinh.
+              Máy học sinh bấm F12 chọn Network Boot là tự tải ảnh cài qua Gigabit LAN.
             </p>
             <ul class="fact-list">
-              <li><strong>An toàn mạng trường</strong>: chế độ Proxy-DHCP không tranh cấp IP với modem/router hiện có.</li>
-              <li><strong>Hỗ trợ cả máy cũ &amp; mới</strong>: cấp đúng tệp khởi động cho cả Legacy BIOS (<code>undionly.kpxe</code>) lẫn UEFI x64 (<code>ipxe.efi</code>).</li>
-              <li><strong>Tùy chọn <code>--auto-freeze</code></strong>: tự khởi tạo tệp đệm ổ cứng <code>scratch.img</code> và bật sẵn đóng băng ngay sau khi cài xong.</li>
+              <li><strong>An toàn mạng trường</strong>: chế độ Proxy-DHCP không tranh cấp IP với modem/router sẵn có.</li>
+              <li><strong>Hỗ trợ cả máy cũ &amp; mới</strong>: tự cấp đúng tệp khởi động cho Legacy BIOS (<code>undionly.kpxe</code>) lẫn UEFI x64 (<code>ipxe.efi</code>).</li>
+              <li><strong>Tùy chọn <code>--auto-freeze</code></strong>: tự khởi tạo tệp đệm <code>scratch.img</code> và bật sẵn đóng băng ngay sau khi cài.</li>
             </ul>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- 6. THỰC TẾ SỬ DỤNG (KHÔNG TÔ HỒNG) -->
+    <!-- 6. THỰC TẾ SỬ DỤNG -->
     <section id="thuc-te" class="section">
       <div class="container">
         <div class="section-head" data-reveal>
           <span class="section-kicker">05 / Minh bạch giới hạn</span>
           <h2>Nói thẳng: việc gì chạy tốt, việc gì chưa phù hợp</h2>
           <p>
-            Trước khi cài thay Windows 10/11, bạn nên biết chính xác điểm mạnh và những thứ Linux nói chung
-            (và CaramOS bản thử nghiệm nói riêng) chưa thể thay thế hoàn toàn.
+            Trước khi cài thay Windows 10/11, bạn nên biết rõ điểm mạnh và những giới hạn thực tế của Linux
+            cũng như nhánh thử nghiệm CaramOS Debian 13 hiện tại.
           </p>
         </div>
 
@@ -398,28 +482,28 @@
             <tbody>
               <tr>
                 <td><strong>Văn phòng, lướt web, học trực tuyến</strong></td>
-                <td>Firefox ESR, bộ gõ Fcitx5 Lotus Telex/VNI, cài 1 chạm ONLYOFFICE / LibreOffice / Chrome / Zalo; có sẵn công cụ đổi mã TCVN3/VNI cho file Word/Excel cũ.</td>
-                <td><span class="pill-ok">Tốt</span></td>
+                <td>Firefox ESR, bộ gõ Fcitx5 Lotus Telex/VNI, cài 1 chạm ONLYOFFICE / LibreOffice / Chrome / Zalo; có công cụ đổi mã TCVN3/VNI cho tệp Word/Excel cũ.</td>
+                <td><span class="status-tag status-ready">Tốt</span></td>
               </tr>
               <tr>
                 <td><strong>Máy in phổ biến tại Việt Nam</strong></td>
                 <td>Tích hợp sẵn driver mã nguồn mở cho 25 mẫu Canon CAPT (LBP2900/3000/3010...), HP, Brother, Epson và máy in hóa đơn nhiệt Xprinter/POS.</td>
-                <td><span class="pill-ok">Sẵn sàng</span></td>
+                <td><span class="status-tag status-ready">Sẵn sàng</span></td>
               </tr>
               <tr>
                 <td><strong>Phòng máy Tin học &amp; Máy chủ nội bộ</strong></td>
                 <td>Chạy từ 2 GB RAM (Education) hoặc 512 MB RAM (Server), đóng băng OverlayFS, phát cài LAN PXE, quản trị Cockpit :9090 và Podman.</td>
-                <td><span class="pill-ok">Chuyên biệt</span></td>
+                <td><span class="status-tag status-ready">Chuyên biệt</span></td>
               </tr>
               <tr>
                 <td><strong>Đồ họa Adobe &amp; Game Anti-Cheat nhân Windows</strong></td>
-                <td>Adobe Photoshop/Premiere và các game yêu cầu anti-cheat nhân Windows (Valorant, LOL Vanguard, Genshin...) không chạy gốc. Có thể dùng GIMP/Krita/DaVinci Resolve hoặc cài song song (dual-boot) với Windows.</td>
-                <td><span class="pill-warn">Nên dual-boot</span></td>
+                <td>Adobe Photoshop/Premiere và các game anti-cheat nhân Windows (Valorant, LOL Vanguard, Genshin...) không chạy gốc. Nên dùng GIMP/Krita/DaVinci Resolve hoặc dual-boot.</td>
+                <td><span class="status-tag status-caution">Nên dual-boot</span></td>
               </tr>
               <tr>
                 <td><strong>Độ ổn định làm máy chính lúc này</strong></td>
-                <td>Nhánh này đang hoàn thiện kiểm định tự động QEMU BIOS/UEFI và thử cài thực tế. Chỉ nên dùng trên máy ảo (QEMU/VirtualBox) hoặc Live USB cho đến khi mở bản ổn định.</td>
-                <td><span class="pill-muted">Đang kiểm thử</span></td>
+                <td>Nhánh này đang hoàn thiện kiểm định tự động QEMU BIOS/UEFI và thử cài thực tế. Chỉ nên chạy trên máy ảo hoặc Live USB cho tới khi mở bản ổn định.</td>
+                <td><span class="status-tag status-muted">Đang kiểm thử</span></td>
               </tr>
             </tbody>
           </table>
@@ -438,41 +522,40 @@
           </p>
         </div>
 
-        <!-- Trạng thái mặc định khi chưa có release (hoặc danh sách rỗng) -->
-        <div id="release-empty-state" class="gate-card" data-reveal>
+        <div id="release-empty-state" class="gate-card surface-card" data-reveal>
           <div class="gate-header">
             <div>
-              <span class="badge badge-amber">Đang khóa mở tải công khai</span>
+              <span class="tag-pill">Đang khóa mở tải công khai</span>
               <h3>Chưa có bản Pre-release công khai lúc này</h3>
               <p>
                 Toàn bộ các bản thử nghiệm cũ gặp lỗi cài đặt đã được gỡ bỏ khỏi GitHub Releases.
-                Từ bây giờ, quy trình CI chỉ tạo bản nháp (Draft) sau khi tự động boot thành công cả 3 ảnh ISO trên QEMU (BIOS &amp; UEFI),
-                và chỉ công khai sau khi kiểm tra cài đặt &amp; dùng cơ bản đạt yêu cầu.
+                Quy trình CI hiện chỉ tạo bản nháp (Draft) sau khi tự động boot thành công cả 3 ảnh ISO trên QEMU (BIOS &amp; UEFI),
+                và chỉ mở công khai sau khi kiểm tra cài đặt và tính năng cơ bản đạt yêu cầu.
               </p>
             </div>
             <div class="gate-actions">
-              <a class="btn btn-primary" href="https://github.com/LocShadowVN/CaramOS-debian/actions" target="_blank" rel="noopener">Xem tiến độ CI build ↗</a>
+              <a class="btn btn-primary" href="https://github.com/LocShadowVN/CaramOS-debian/actions" target="_blank" rel="noopener">Xem tiến độ CI build</a>
               <a class="btn btn-outline" href="https://caramos.vietnamlinuxfamily.net/" target="_blank" rel="noopener">Dùng CaramOS gốc ổn định</a>
             </div>
           </div>
 
           <div class="gate-grid">
             <div class="gate-item">
-              <span class="gate-check">1</span>
+              <span class="gate-num">01</span>
               <div>
                 <strong>Boot Live BIOS &amp; UEFI</strong>
                 <p>Tự động chạy trên QEMU trong GitHub Actions, đảm bảo vào được userspace systemd không kernel panic.</p>
               </div>
             </div>
             <div class="gate-item">
-              <span class="gate-check">2</span>
+              <span class="gate-num">02</span>
               <div>
                 <strong>Cài đặt lên ổ cứng sạch</strong>
                 <p>Calamares (Desktop/Education) và TUI Installer (Server) phân vùng, cài GRUB/Limine và khởi động lại vào máy cài.</p>
               </div>
             </div>
             <div class="gate-item">
-              <span class="gate-check">3</span>
+              <span class="gate-num">03</span>
               <div>
                 <strong>Tính năng cơ bản hoạt động</strong>
                 <p>Gõ tiếng Việt Fcitx5 Lotus, mạng, âm thanh, App Center, Freeze/PXE và <code>caramos-ui doctor</code> đạt chuẩn.</p>
@@ -481,12 +564,11 @@
           </div>
         </div>
 
-        <!-- Bảng tải ISO tự hiện ngay khi GitHub API có bản phát hành hợp lệ -->
         <div id="release-ready-state" class="download-grid" hidden>
-          <article class="dl-card">
+          <article class="dl-card surface-card">
             <div class="dl-head">
               <h3>CaramOS Desktop</h3>
-              <span class="badge badge-forest">GNOME Wayland</span>
+              <span class="tag-pill">GNOME Wayland</span>
             </div>
             <p class="dl-meta" id="dl-size-desktop">Đang tải thông tin tệp ISO...</p>
             <div class="dl-actions">
@@ -495,10 +577,10 @@
             </div>
           </article>
 
-          <article class="dl-card">
+          <article class="dl-card surface-card">
             <div class="dl-head">
               <h3>CaramOS Education</h3>
-              <span class="badge badge-amber">XFCE + Freeze + LAN</span>
+              <span class="tag-pill">XFCE + Freeze + LAN</span>
             </div>
             <p class="dl-meta" id="dl-size-education">Đang tải thông tin tệp ISO...</p>
             <div class="dl-actions">
@@ -507,10 +589,10 @@
             </div>
           </article>
 
-          <article class="dl-card">
+          <article class="dl-card surface-card">
             <div class="dl-head">
               <h3>CaramOS Server</h3>
-              <span class="badge badge-slate">Headless + Cockpit</span>
+              <span class="tag-pill">Headless + Cockpit</span>
             </div>
             <p class="dl-meta" id="dl-size-server">Đang tải thông tin tệp ISO...</p>
             <div class="dl-actions">
@@ -520,12 +602,12 @@
           </article>
         </div>
 
-        <!-- Hướng dẫn nhanh xác thực & ghi USB -->
         <div class="install-strip" data-reveal>
-          <div class="install-tabs" role="tablist" aria-label="Hướng dẫn nhanh cài đặt">
-            <button type="button" class="install-tab active" data-install="usb" role="tab" aria-selected="true">Tạo USB (Ventoy / Rufus)</button>
-            <button type="button" class="install-tab" data-install="sha" role="tab" aria-selected="false">Kiểm tra SHA-256</button>
-            <button type="button" class="install-tab" data-install="pxe" role="tab" aria-selected="false">Phát cài LAN PXE</button>
+          <div class="segmented" id="install-tabs" role="tablist" aria-label="Hướng dẫn nhanh cài đặt">
+            <span class="segmented-thumb" aria-hidden="true"></span>
+            <button type="button" class="seg-btn active" data-install="usb" role="tab" aria-selected="true">Tạo USB (Ventoy / Rufus)</button>
+            <button type="button" class="seg-btn" data-install="sha" role="tab" aria-selected="false">Kiểm tra SHA-256</button>
+            <button type="button" class="seg-btn" data-install="pxe" role="tab" aria-selected="false">Phát cài LAN PXE</button>
           </div>
 
           <div id="install-panel-usb" class="install-panel">
@@ -561,7 +643,7 @@
       </div>
     </section>
 
-    <!-- 8. HỎI ĐÁP NGẮN -->
+    <!-- 8. HỎI ĐÁP -->
     <section id="hoi-dap" class="section">
       <div class="container faq-layout">
         <div class="section-head" data-reveal>
@@ -571,25 +653,40 @@
 
         <div class="faq-list" data-reveal>
           <details class="faq-item" open>
-            <summary>Tại sao hiện tại chưa thấy link tải ISO trực tiếp?</summary>
-            <p>
-              Trước đây có 23 bản pre-release được phát hành liên tiếp khi chưa có bước kiểm định tự động trên máy ảo, dẫn đến nhiều lỗi cài đặt và trải nghiệm cơ bản.
-              Chúng tôi đã gỡ sạch các bản cũ đó và bổ sung bước QEMU BIOS/UEFI smoke-test vào CI cùng quy trình bản nháp (Draft Release) — chỉ mở tải công khai khi chạy ổn định thực tế.
-            </p>
+            <summary>
+              <span>Tại sao hiện tại chưa thấy link tải ISO trực tiếp?</span>
+              <svg class="faq-plus" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </summary>
+            <div class="faq-body">
+              <p>
+                Trước đây có 23 bản pre-release được phát hành liên tiếp khi chưa có bước kiểm định tự động trên máy ảo, dẫn đến nhiều lỗi cài đặt và trải nghiệm cơ bản.
+                Chúng tôi đã gỡ sạch các bản cũ đó và bổ sung bước QEMU BIOS/UEFI smoke-test vào CI cùng quy trình bản nháp (Draft Release) — chỉ mở tải công khai khi chạy ổn định thực tế.
+              </p>
+            </div>
           </details>
           <details class="faq-item">
-            <summary>Khác gì với CaramOS gốc của cộng đồng VNLF?</summary>
-            <p>
-              CaramOS gốc là bản ổn định dành cho người dùng hằng ngày. Kho mã nguồn này là nhánh tái cấu trúc kỹ thuật dựng trực tiếp từ Debian 13 (Trixie),
-              viết lại toàn bộ công cụ hệ thống bằng Rust và tách thêm 2 phiên bản Education (phòng máy) và Server (headless).
-            </p>
+            <summary>
+              <span>Khác gì với CaramOS gốc của cộng đồng VNLF?</span>
+              <svg class="faq-plus" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </summary>
+            <div class="faq-body">
+              <p>
+                CaramOS gốc là bản ổn định dành cho người dùng hằng ngày. Kho mã nguồn này là nhánh tái cấu trúc kỹ thuật dựng trực tiếp từ Debian 13 (Trixie),
+                viết lại toàn bộ công cụ hệ thống bằng Rust và tách thêm 2 phiên bản Education (phòng máy) và Server (headless).
+              </p>
+            </div>
           </details>
           <details class="faq-item">
-            <summary>Có thể báo lỗi mà không cần tài khoản GitHub không?</summary>
-            <p>
-              Có. Bạn có thể gửi trực tiếp từ biểu tượng <code>?</code> trên thanh tác vụ trong CaramOS hoặc truy cập
-              <a href="https://caramos-report.pages.dev" target="_blank" rel="noopener">Cổng Báo lỗi CaramOS</a> để nhận mã phiếu theo dõi.
-            </p>
+            <summary>
+              <span>Có thể báo lỗi mà không cần tài khoản GitHub không?</span>
+              <svg class="faq-plus" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </summary>
+            <div class="faq-body">
+              <p>
+                Có. Bạn có thể gửi trực tiếp từ biểu tượng <code>?</code> trên thanh tác vụ trong CaramOS hoặc truy cập
+                <a href="https://caramos-report.pages.dev" target="_blank" rel="noopener">Cổng Báo lỗi CaramOS</a> để nhận mã phiếu theo dõi.
+              </p>
+            </div>
           </details>
         </div>
       </div>
@@ -600,11 +697,20 @@
     <div class="container footer-grid">
       <div class="footer-brand">
         <div class="brand-link">
-          <img class="brand-icon" src="/assets/caramos-icon.svg" alt="" width="24" height="24">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="19" height="19" fill="none">
+              <path d="M16 3.5c2.2 4.3 2.5 7.4 0 11.2-2.5-3.8-2.2-6.9 0-11.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              <path d="M27.9 12.1c-4.7.8-7.7 0-10.7-3.4 4.3-1.2 7.2-.1 10.7 3.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              <path d="M23.4 26.1c-2.8-3.9-3.6-6.9-2-11.2 3.4 2.9 4.2 6.1 2 11.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              <path d="M8.6 26.1c-2.2-5.1-1.4-8.3 2-11.2 1.6 4.3.8 7.3-2 11.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              <path d="M4.1 12.1c3.5-3.5 6.4-4.6 10.7-3.4-3 3.4-6 4.2-10.7 3.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              <circle cx="16" cy="16.2" r="1.7" fill="currentColor"/>
+            </svg>
+          </span>
           <span class="brand-name">CaramOS</span>
         </div>
         <p>
-          Nhánh phát triển trên nền Debian 13 (Trixie) &amp; Rust Workspace, kế thừa hệ nhận diện và tinh thần mở của
+          Nhánh phát triển trên nền Debian 13 (Trixie) &amp; Rust Workspace, kế thừa tinh thần mở của
           <strong>Vietnam Linux Family (VNLF)</strong>.
         </p>
       </div>
@@ -643,6 +749,34 @@
       <span>Mã nguồn công khai · Không theo dõi người dùng</span>
     </div>
   </footer>
+
+  <!-- Lightbox phóng to ảnh chụp QEMU -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+    <div class="lightbox-backdrop" data-lightbox-close></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-bar">
+        <div class="lightbox-meta">
+          <span class="mono-chip" id="lightbox-counter">01 / 10</span>
+          <strong id="lightbox-title">Ảnh chụp CaramOS Debian 13</strong>
+        </div>
+        <div class="lightbox-actions">
+          <button type="button" class="icon-btn icon-btn-sm" id="lightbox-prev" aria-label="Ảnh trước">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <button type="button" class="icon-btn icon-btn-sm" id="lightbox-next" aria-label="Ảnh tiếp theo">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button type="button" class="icon-btn icon-btn-sm" data-lightbox-close aria-label="Đóng cửa sổ phóng to">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-media">
+        <img id="lightbox-img" src="" alt="">
+      </div>
+      <p class="lightbox-caption" id="lightbox-desc"></p>
+    </div>
+  </div>
 
   <script src="/app.js" defer></script>
 </body>
