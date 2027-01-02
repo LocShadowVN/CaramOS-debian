@@ -1034,7 +1034,16 @@ fn rewrite_xml_text_elements(
 fn normalize_legacy_font_attrs(xml: &str) -> (String, Option<VnEncoding>) {
     let mut out = xml.to_string();
     let mut detected: Option<VnEncoding> = None;
-    for attr in ["w:ascii=\"", "w:hAnsi=\"", "w:cs=\"", "val=\""] {
+    for attr in [
+        "w:ascii=\"",
+        "w:hAnsi=\"",
+        "w:cs=\"",
+        "val=\"",
+        "typeface=\"",
+        "style:font-name=\"",
+        "fo:font-family=\"",
+        "svg:font-family=\"",
+    ] {
         let mut rebuilt = String::with_capacity(out.len());
         let mut rest = out.as_str();
         while let Some(pos) = rest.find(attr) {
@@ -1079,7 +1088,82 @@ pub fn convert_xlsx_shared_strings_xml(xml: &str, mode: VnConvertMode) -> (Strin
     rewrite_xml_text_elements(xml, "<t", "</t>", mode)
 }
 
-/// Chuyển mã tệp `.docx` / `.xlsx` ngoại tuyến (giữ nguyên định dạng), ghi sang `<stem>_unicode.<ext>`.
+pub fn convert_pptx_slide_xml(xml: &str, mode: VnConvertMode) -> (String, usize) {
+    let (norm, font_hint) = normalize_legacy_font_attrs(xml);
+    let eff = match (mode, font_hint) {
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::Tcvn3)) => VnConvertMode::Tcvn3ToUnicode,
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::VniWindows)) => VnConvertMode::VniToUnicode,
+        _ => mode,
+    };
+    rewrite_xml_text_elements(&norm, "<a:t", "</a:t>", eff)
+}
+
+pub fn convert_odf_content_xml(xml: &str, mode: VnConvertMode) -> (String, usize) {
+    let (norm, font_hint) = normalize_legacy_font_attrs(xml);
+    let eff = match (mode, font_hint) {
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::Tcvn3)) => VnConvertMode::Tcvn3ToUnicode,
+        (VnConvertMode::AutoToUnicode, Some(VnEncoding::VniWindows)) => VnConvertMode::VniToUnicode,
+        _ => mode,
+    };
+    // ODF cho phép <text:span> lồng trong <text:p>: chuyển từng đoạn text giữa các thẻ XML để không thoát thẻ hay chuyển đúp
+    if let Some(body_start) = norm.find("<office:body") {
+        let prefix = norm.get(..body_start).unwrap_or("");
+        let body = norm.get(body_start..).unwrap_or("");
+        let (converted_body, count) = convert_html_text(body, eff);
+        (format!("{}{}", prefix, converted_body), count)
+    } else {
+        convert_html_text(&norm, eff)
+    }
+}
+
+/// Chuyển mã nội dung HTML (giữ nguyên mọi thẻ `<...>`, chỉ chuyển phần văn bản bên ngoài thẻ).
+pub fn convert_html_text(html: &str, mode: VnConvertMode) -> (String, usize) {
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    let mut segments = 0usize;
+    while let Some(open_rel) = html.get(cursor..).and_then(|s| s.find('<')) {
+        let open = cursor + open_rel;
+        if let Some(chunk) = html.get(cursor..open) {
+            if !chunk.trim().is_empty() {
+                let decoded = unescape_xml_text(chunk);
+                let (_, converted) = convert_vietnamese_text(&decoded, mode);
+                if converted != decoded {
+                    segments = segments.saturating_add(1);
+                }
+                out.push_str(&escape_xml_text(&converted));
+            } else {
+                out.push_str(chunk);
+            }
+        }
+        let Some(close_rel) = html.get(open..).and_then(|s| s.find('>')) else {
+            if let Some(rest) = html.get(open..) {
+                out.push_str(rest);
+            }
+            return (out, segments);
+        };
+        let close = open + close_rel + 1;
+        if let Some(tag) = html.get(open..close) {
+            out.push_str(tag);
+        }
+        cursor = close;
+    }
+    if let Some(tail) = html.get(cursor..) {
+        if !tail.trim().is_empty() {
+            let decoded = unescape_xml_text(tail);
+            let (_, converted) = convert_vietnamese_text(&decoded, mode);
+            if converted != decoded {
+                segments = segments.saturating_add(1);
+            }
+            out.push_str(&escape_xml_text(&converted));
+        } else {
+            out.push_str(tail);
+        }
+    }
+    (out, segments)
+}
+
+/// Chuyển mã tệp Office ngoại tuyến (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, giữ nguyên định dạng),
+/// ghi sang `<stem>_unicode.<ext>`.
 pub fn convert_office_file_to_unicode(
     src: &Path,
     mode: VnConvertMode,
@@ -1087,7 +1171,7 @@ pub fn convert_office_file_to_unicode(
     let meta = fs::symlink_metadata(src)
         .map_err(|e| format!("Không kiểm tra được tệp '{}': {}", src.display(), e))?;
     if !meta.file_type().is_file() {
-        return Err("Chỉ chấp nhận tệp .docx/.xlsx thông thường (từ chối symlink).".to_string());
+        return Err("Chỉ chấp nhận tệp Office thông thường (từ chối symlink).".to_string());
     }
     if meta.len() > MAX_CONVERT_FILE_BYTES {
         return Err("Tệp vượt quá giới hạn an toàn 16 MiB.".to_string());
@@ -1097,8 +1181,14 @@ pub fn convert_office_file_to_unicode(
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    if ext != "docx" && ext != "xlsx" {
-        return Err("Chỉ hỗ trợ tệp Word (.docx) hoặc Excel (.xlsx).".to_string());
+    if !matches!(
+        ext.as_str(),
+        "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp"
+    ) {
+        return Err(
+            "Chỉ hỗ trợ tệp Word (.docx), Excel (.xlsx), PowerPoint (.pptx) hoặc OpenDocument (.odt/.ods/.odp)."
+                .to_string(),
+        );
     }
 
     const MAX_OOXML_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
@@ -1201,6 +1291,25 @@ pub fn convert_office_file_to_unicode(
                 }
             }
         }
+    } else if ext == "pptx" {
+        let slides_dir = stage.path().join("ppt/slides");
+        if fs::symlink_metadata(&slides_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            if let Ok(rd) = fs::read_dir(&slides_dir) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("slide") && name.ends_with(".xml") {
+                        xml_targets.push(entry.path());
+                    }
+                }
+            }
+        }
+    } else if matches!(ext.as_str(), "odt" | "ods" | "odp") {
+        for rel in ["styles.xml", "content.xml"] {
+            let p = stage.path().join(rel);
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+                xml_targets.push(p);
+            }
+        }
     } else {
         // Xử lý xl/styles.xml trước để giữ gợi ý phông chữ (.Vn* / VNI-*) cho sharedStrings.xml
         for rel in ["xl/styles.xml", "xl/sharedStrings.xml"] {
@@ -1218,6 +1327,10 @@ pub fn convert_office_file_to_unicode(
         if let Ok(raw) = fs::read_to_string(&p) {
             let (updated, count) = if ext == "docx" {
                 convert_docx_xml(&raw, mode)
+            } else if ext == "pptx" {
+                convert_pptx_slide_xml(&raw, mode)
+            } else if matches!(ext.as_str(), "odt" | "ods" | "odp") {
+                convert_odf_content_xml(&raw, mode)
             } else if p.file_name().is_some_and(|n| n == "styles.xml") {
                 let (next_xml, hint) = normalize_legacy_font_attrs(&raw);
                 xlsx_font_hint = hint;

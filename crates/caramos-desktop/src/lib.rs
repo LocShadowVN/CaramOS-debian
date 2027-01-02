@@ -18,6 +18,7 @@ pub mod de_settings;
 pub mod deb_pkg;
 pub mod indexer_client;
 pub mod looks;
+pub mod lunar;
 pub mod task_monitor;
 pub mod vn_office;
 pub mod win_migrate;
@@ -5677,6 +5678,261 @@ pub fn open_external_url(url: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+// ============================================================================
+// 11. XUẤT / NHẬP DANH SÁCH ỨNG DỤNG (`.caramos-apps` CHUẨN CARAMOS GỐC)
+// ============================================================================
+
+pub const CARAMOS_APPS_SCHEMA_VERSION: u32 = 1;
+pub const MAX_CARAMOS_APPS_BYTES: u64 = 256 * 1024;
+pub const MAX_CARAMOS_APPS_ENTRIES: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaramAppsBundle {
+    pub schema_version: u32,
+    pub caramos_version: String,
+    pub apt_packages: Vec<String>,
+    pub flatpak_apps: Vec<String>,
+    pub catalog_ids: Vec<String>,
+}
+
+fn is_safe_apt_pkg_token(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && t.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+        })
+        && t.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn is_safe_flatpak_ref_token(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 160
+        && t.contains('.')
+        && !t.starts_with('.')
+        && !t.ends_with('.')
+        && !t.contains("..")
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+pub fn validate_caramos_apps_bundle(bundle: &CaramAppsBundle) -> Result<CaramAppsBundle, String> {
+    if bundle.schema_version != CARAMOS_APPS_SCHEMA_VERSION {
+        return Err(format!(
+            "Phiên bản .caramos-apps không được hỗ trợ (nhận {}, cần {}).",
+            bundle.schema_version, CARAMOS_APPS_SCHEMA_VERSION
+        ));
+    }
+    let mut apt = BTreeSet::new();
+    for p in &bundle.apt_packages {
+        let t = p.trim();
+        if !is_safe_apt_pkg_token(t) {
+            return Err(format!(
+                "Tên gói APT không hợp lệ trong .caramos-apps: '{}'",
+                t
+            ));
+        }
+        apt.insert(t.to_string());
+    }
+    let mut flatpak = BTreeSet::new();
+    for f in &bundle.flatpak_apps {
+        let t = f.trim();
+        if !is_safe_flatpak_ref_token(t) {
+            return Err(format!(
+                "Mã ứng dụng Flatpak không hợp lệ trong .caramos-apps: '{}'",
+                t
+            ));
+        }
+        flatpak.insert(t.to_string());
+    }
+    let mut catalog = BTreeSet::new();
+    for c in &bundle.catalog_ids {
+        let t = c.trim();
+        if t.is_empty()
+            || t.len() > 64
+            || !t
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(format!(
+                "Mã ứng dụng catalog không hợp lệ trong .caramos-apps: '{}'",
+                t
+            ));
+        }
+        catalog.insert(t.to_string());
+    }
+    if apt.len() + flatpak.len() + catalog.len() > MAX_CARAMOS_APPS_ENTRIES {
+        return Err(format!(
+            "Danh sách .caramos-apps vượt quá giới hạn {} mục.",
+            MAX_CARAMOS_APPS_ENTRIES
+        ));
+    }
+    let ver: String = bundle
+        .caramos_version
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    Ok(CaramAppsBundle {
+        schema_version: CARAMOS_APPS_SCHEMA_VERSION,
+        caramos_version: if ver.trim().is_empty() {
+            read_caramos_version()
+        } else {
+            ver.trim().to_string()
+        },
+        apt_packages: apt.into_iter().collect(),
+        flatpak_apps: flatpak.into_iter().collect(),
+        catalog_ids: catalog.into_iter().collect(),
+    })
+}
+
+pub fn export_caramos_apps_file(path: &Path, bundle: &CaramAppsBundle) -> Result<(), String> {
+    let valid = validate_caramos_apps_bundle(bundle)?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Từ chối ghi đè lên liên kết tượng trưng (symlink).".to_string());
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&valid)
+        .map_err(|e| format!("Không mã hóa được .caramos-apps: {}", e))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Không tạo được '{}': {}", parent.display(), e))?;
+    let mut tmp =
+        NamedTempFile::new_in(parent).map_err(|e| format!("Không tạo được tệp tạm: {}", e))?;
+    tmp.write_all(&bytes)
+        .map_err(|e| format!("Không ghi được '{}': {}", path.display(), e))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("Không đồng bộ được '{}': {}", path.display(), e))?;
+    #[cfg(unix)]
+    {
+        let _ = tmp
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644));
+    }
+    tmp.persist(path)
+        .map_err(|e| format!("Không lưu được '{}': {}", path.display(), e.error))?;
+    Ok(())
+}
+
+pub fn import_caramos_apps_file(path: &Path) -> Result<CaramAppsBundle, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Không kiểm tra được '{}': {}", path.display(), e))?;
+    if !meta.file_type().is_file() {
+        return Err("Tệp .caramos-apps phải là tệp thường (từ chối symlink/thư mục).".to_string());
+    }
+    if meta.len() > MAX_CARAMOS_APPS_BYTES {
+        return Err("Tệp .caramos-apps vượt quá giới hạn an toàn 256 KiB.".to_string());
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Không đọc được '{}': {}", path.display(), e))?;
+    let parsed: CaramAppsBundle = serde_json::from_str(&raw)
+        .map_err(|e| format!("Định dạng JSON .caramos-apps không hợp lệ: {}", e))?;
+    validate_caramos_apps_bundle(&parsed)
+}
+
+// ============================================================================
+// 12. QUẢN LÝ HÀNG ĐỢI IN CUPS (`caramos-print-queue` CHUẨN CARAMOS GỐC)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintJobEntry {
+    pub job_id: String,
+    pub printer: String,
+    pub owner: String,
+    pub size_bytes: u64,
+    pub submitted: String,
+}
+
+pub fn is_valid_cups_job_id(job_id: &str) -> bool {
+    let t = job_id.trim();
+    if t.is_empty() || t.len() > 128 {
+        return false;
+    }
+    let Some((printer, num)) = t.rsplit_once('-') else {
+        return false;
+    };
+    !printer.is_empty()
+        && !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && printer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub fn parse_lpstat_jobs(stdout: &str) -> Vec<PrintJobEntry> {
+    let mut jobs = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(job_id) = parts.next() else {
+            continue;
+        };
+        if !is_valid_cups_job_id(job_id) {
+            continue;
+        }
+        let owner = parts.next().unwrap_or("user").to_string();
+        let size_bytes = parts
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let submitted = parts.collect::<Vec<&str>>().join(" ");
+        let printer = job_id
+            .rsplit_once('-')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        jobs.push(PrintJobEntry {
+            job_id: job_id.to_string(),
+            printer,
+            owner,
+            size_bytes,
+            submitted,
+        });
+    }
+    jobs
+}
+
+pub fn list_cups_print_jobs() -> Vec<PrintJobEntry> {
+    let Ok(out) = Command::new("lpstat")
+        .args(["-o"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_lpstat_jobs(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn cancel_cups_print_job(job_id: &str) -> Result<(), String> {
+    if !is_valid_cups_job_id(job_id) {
+        return Err(format!("Mã lệnh in CUPS không hợp lệ: '{}'", job_id));
+    }
+    let out = Command::new("cancel")
+        .args([job_id.trim()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Không chạy được lệnh `cancel`: {}", e))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 #[cfg(test)]

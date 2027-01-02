@@ -26,8 +26,11 @@ use caramos_desktop::de_settings::{
     user_home, DesktopKind, DirUsageScan, GraphicsOverrideMode, ACCENT_PRESETS, FONT_FAMILIES,
 };
 use caramos_desktop::looks::{
-    apply_look_profile, capture_current_look_profile, export_look_file, has_undo_look,
-    import_look_file, preset_profile, undo_last_look, LookPresetId,
+    apply_look_profile, apply_motion_choice, begin_pending_look, capture_current_look_profile,
+    confirm_pending_look, export_look_file, has_undo_look, import_look_file, load_auto_dark_config,
+    preset_profile, read_motion_choice, read_system_look_state, save_auto_dark_config,
+    undo_history_depth, undo_last_look, undo_pending_if_present, AutoDarkConfig, AutoDarkMode,
+    LookPresetId, MotionChoice, StartLogoStyle, PENDING_CONFIRM_SECS,
 };
 use caramos_desktop::task_monitor::{
     empty_user_trash, format_bytes, list_startup_apps, run_memory_compact_privileged,
@@ -176,6 +179,9 @@ fn parse_initial_page(args: &[String]) -> &'static str {
         }
         if arg == "--storage" || arg == "--disk" {
             return "storage";
+        }
+        if arg == "--first-run" || arg == "--looks" {
+            return "looks";
         }
         i += 1;
     }
@@ -1595,8 +1601,20 @@ fn build_looks_page(
 
     let (mode_card, mode_body) = make_section_card(
         "CaramOS Looks — Đổi giao diện toàn hệ thống",
-        "Chọn 1 trong 6 phong cách quen thuộc (đồng bộ cả GNOME và XFCE 3 đảo). Mọi thay đổi đều lưu bản sao lưu để Hoàn tác tức thì.",
+        "Chọn 1 trong 6 phong cách (macOS Tahoe Liquid Glass, Hyprland Catppuccin, Windows 11 Fluent, Unity, CaramOS). Mọi lần đổi đều có bảo vệ 15 giây & lưu 10 bước Hoàn tác.",
     );
+
+    let sys_look = read_system_look_state();
+    if sys_look.locked {
+        let lock_lbl = gtk4::Label::new(Some(
+            "Quản trị viên đã khóa giao diện chung cho mọi tài khoản trên máy này (/etc/caramos/look/lock).",
+        ));
+        lock_lbl.set_halign(gtk4::Align::Start);
+        lock_lbl.set_wrap(true);
+        lock_lbl.add_css_class("warning");
+        mode_body.append(&lock_lbl);
+    }
+
     let cur = read_appearance_state(de);
     let (dark_row, dark_sw) = make_switch_row(
         "Áp dụng kèm chế độ tối (Dark mode)",
@@ -1605,8 +1623,39 @@ fn build_looks_page(
     );
     mode_body.append(&dark_row);
 
+    let (today_row, today_sw) = make_switch_row(
+        "Hiển thị ô Hôm nay (Âm lịch Việt Nam & pha mặt trăng)",
+        "Hiện ngày dương lịch, ngày âm lịch (nổi bật Mùng 1 & Rằm) kèm hình trăng trên thanh tác vụ.",
+        false,
+    );
+    mode_body.append(&today_row);
+
+    // Thanh xác nhận 15 giây "Giữ giao diện này?" (tự hoàn tác nếu không xác nhận)
+    let confirm_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    confirm_bar.add_css_class("app-card");
+    confirm_bar.set_visible(false);
+    let confirm_lbl = gtk4::Label::new(Some("Giữ giao diện mới này? Tự quay về sau 15 giây."));
+    confirm_lbl.set_hexpand(true);
+    confirm_lbl.set_halign(gtk4::Align::Start);
+    confirm_lbl.set_wrap(true);
+    let keep_btn = gtk4::Button::with_label("Giữ giao diện này");
+    keep_btn.add_css_class("pill");
+    keep_btn.add_css_class("suggested-action");
+    let revert_now_btn = gtk4::Button::with_label("Hoàn tác ngay");
+    revert_now_btn.add_css_class("pill-outline");
+    confirm_bar.append(&confirm_lbl);
+    confirm_bar.append(&keep_btn);
+    confirm_bar.append(&revert_now_btn);
+    mode_body.append(&confirm_bar);
+
     let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let undo_btn = gtk4::Button::with_label("Hoàn tác");
+    let initial_depth = undo_history_depth(&user_home());
+    let undo_label = if initial_depth > 0 {
+        format!("Hoàn tác ({})", initial_depth)
+    } else {
+        "Hoàn tác".to_string()
+    };
+    let undo_btn = gtk4::Button::with_label(&undo_label);
     undo_btn.add_css_class("pill-outline");
     undo_btn.set_sensitive(has_undo_look(&user_home()));
     let export_btn = gtk4::Button::with_label("Xuất .caramos-look...");
@@ -1621,6 +1670,127 @@ fn build_looks_page(
     actions.append(&reset_btn);
     mode_body.append(&actions);
     vbox.append(&mode_card);
+
+    // Thẻ tùy chỉnh nâng cao: Kiểu nút Start, Hiệu ứng chuyển động & Tự động Sáng/Tối
+    let (extra_card, extra_body) = make_section_card(
+        "Tùy chỉnh tinh gọn (Hiệu ứng, Nút Start & Lịch Sáng/Tối)",
+        "Đồng bộ cơ chế thông minh từ CaramOS gốc: tự giảm hiệu ứng cho máy yếu và tự chuyển Sáng/Tối theo mặt trời mọc–lặn tại Việt Nam.",
+    );
+
+    let logo_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let logo_lbl = gtk4::Label::new(Some("Biểu tượng nút Start"));
+    logo_lbl.set_hexpand(true);
+    logo_lbl.set_halign(gtk4::Align::Start);
+    let logo_strings: Vec<&str> = StartLogoStyle::ALL.iter().map(|s| s.label()).collect();
+    let logo_drop = gtk4::DropDown::from_strings(&logo_strings);
+    logo_drop.set_selected(0);
+    logo_row.append(&logo_lbl);
+    logo_row.append(&logo_drop);
+    extra_body.append(&logo_row);
+
+    let motion_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let motion_lbl = gtk4::Label::new(Some("Hiệu ứng chuyển động"));
+    motion_lbl.set_hexpand(true);
+    motion_lbl.set_halign(gtk4::Align::Start);
+    let motion_strings: Vec<&str> = MotionChoice::ALL.iter().map(|m| m.label()).collect();
+    let motion_drop = gtk4::DropDown::from_strings(&motion_strings);
+    let current_motion = read_motion_choice(&user_home());
+    let motion_idx = MotionChoice::ALL
+        .iter()
+        .position(|m| *m == current_motion)
+        .unwrap_or(0) as u32;
+    motion_drop.set_selected(motion_idx);
+    {
+        let toast_c = toast.clone();
+        motion_drop.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            let choice = MotionChoice::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(MotionChoice::Auto);
+            match apply_motion_choice(choice, de) {
+                Ok(st) => add_toast(
+                    &toast_c,
+                    &format!(
+                        "Hiệu ứng chuyển động: {} ({})",
+                        st.resolved.label(),
+                        st.reason
+                    ),
+                ),
+                Err(e) => add_toast(&toast_c, &format!("Lỗi lưu hiệu ứng: {}", e)),
+            }
+        });
+    }
+    motion_row.append(&motion_lbl);
+    motion_row.append(&motion_drop);
+    extra_body.append(&motion_row);
+
+    let autodark_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let autodark_lbl = gtk4::Label::new(Some("Tự động đổi Sáng / Tối"));
+    autodark_lbl.set_hexpand(true);
+    autodark_lbl.set_halign(gtk4::Align::Start);
+    let autodark_drop = gtk4::DropDown::from_strings(&[
+        "Tắt (chỉnh thủ công)",
+        "Theo mặt trời mọc – lặn (Việt Nam UTC+7)",
+        "Theo giờ cố định (06:00 Sáng · 18:00 Tối)",
+    ]);
+    let saved_ad = load_auto_dark_config(&user_home());
+    autodark_drop.set_selected(match saved_ad.mode {
+        AutoDarkMode::Off => 0,
+        AutoDarkMode::Solar => 1,
+        AutoDarkMode::Custom => 2,
+    });
+    {
+        let toast_c = toast.clone();
+        autodark_drop.connect_selected_notify(move |dd| {
+            let mode = match dd.selected() {
+                1 => AutoDarkMode::Solar,
+                2 => AutoDarkMode::Custom,
+                _ => AutoDarkMode::Off,
+            };
+            let cfg = AutoDarkConfig {
+                mode,
+                ..AutoDarkConfig::default()
+            };
+            match save_auto_dark_config(&user_home(), &cfg) {
+                Ok(()) => add_toast(&toast_c, "Đã lưu lịch tự động đổi Sáng / Tối."),
+                Err(e) => add_toast(&toast_c, &format!("Lỗi lưu lịch Sáng / Tối: {}", e)),
+            }
+        });
+    }
+    autodark_row.append(&autodark_lbl);
+    autodark_row.append(&autodark_drop);
+    extra_body.append(&autodark_row);
+    vbox.append(&extra_card);
+
+    let pending_countdown: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let pending_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+
+    {
+        let bar_c = confirm_bar.clone();
+        let gen_c = Rc::clone(&pending_gen);
+        let cnt_c = Rc::clone(&pending_countdown);
+        let toast_c = toast.clone();
+        keep_btn.connect_clicked(move |_| {
+            gen_c.set(gen_c.get().wrapping_add(1));
+            cnt_c.set(0);
+            confirm_pending_look(&user_home());
+            bar_c.set_visible(false);
+            add_toast(&toast_c, "Đã giữ giao diện mới.");
+        });
+    }
+    {
+        let bar_c = confirm_bar.clone();
+        let gen_c = Rc::clone(&pending_gen);
+        let cnt_c = Rc::clone(&pending_countdown);
+        let undo_c = undo_btn.clone();
+        revert_now_btn.connect_clicked(move |_| {
+            gen_c.set(gen_c.get().wrapping_add(1));
+            cnt_c.set(0);
+            bar_c.set_visible(false);
+            undo_c.emit_clicked();
+        });
+    }
 
     let grid = gtk4::FlowBox::new();
     grid.set_max_children_per_line(2);
@@ -1662,31 +1832,89 @@ fn build_looks_page(
         apply_btn.set_halign(gtk4::Align::Start);
 
         let sw_c = dark_sw.clone();
+        let today_c = today_sw.clone();
+        let logo_c = logo_drop.clone();
         let toast_c = toast.clone();
         let undo_c = undo_btn.clone();
+        let bar_c = confirm_bar.clone();
+        let bar_lbl_c = confirm_lbl.clone();
+        let gen_c = Rc::clone(&pending_gen);
+        let cnt_c = Rc::clone(&pending_countdown);
         let busy_c = Rc::clone(&busy);
         apply_btn.connect_clicked(move |_| {
             if busy_c.get() {
                 return;
             }
             busy_c.set(true);
-            let prof = preset_profile(preset, sw_c.is_active());
+            let mut prof = preset_profile(preset, sw_c.is_active());
+            if today_c.is_active() {
+                prof.show_today_lunar = true;
+            }
+            let chosen_logo = StartLogoStyle::ALL
+                .get(logo_c.selected() as usize)
+                .copied()
+                .unwrap_or(prof.start_logo_style);
+            if preset != LookPresetId::Hyprland && preset != LookPresetId::MacOs {
+                prof.start_logo_style = chosen_logo;
+            }
+            let title_owned = preset.title().to_string();
             let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
             thread::spawn(move || {
-                let _ = tx.send_blocking(apply_look_profile(&prof, de, true));
+                let res = apply_look_profile(&prof, de, true).map(|()| {
+                    let _ = begin_pending_look(&user_home(), &title_owned);
+                });
+                let _ = tx.send_blocking(res);
             });
             let toast_d = toast_c.clone();
             let undo_d = undo_c.clone();
+            let bar_d = bar_c.clone();
+            let bar_lbl_d = bar_lbl_c.clone();
+            let gen_d = Rc::clone(&gen_c);
+            let cnt_d = Rc::clone(&cnt_c);
             let busy_d = Rc::clone(&busy_c);
             glib::spawn_future_local(async move {
                 if let Ok(res) = rx.recv().await {
                     busy_d.set(false);
                     match res {
                         Ok(()) => {
-                            undo_d.set_sensitive(has_undo_look(&user_home()));
+                            let depth = undo_history_depth(&user_home());
+                            undo_d.set_sensitive(depth > 0);
+                            undo_d.set_label(&format!("Hoàn tác ({})", depth));
+                            let my_gen = gen_d.get().wrapping_add(1);
+                            gen_d.set(my_gen);
+                            cnt_d.set(PENDING_CONFIRM_SECS);
+                            bar_lbl_d.set_text(&format!(
+                                "Giữ giao diện \"{}\"? Tự quay lại sau {} giây.",
+                                preset.title(),
+                                PENDING_CONFIRM_SECS
+                            ));
+                            bar_d.set_visible(true);
+                            let bar_t = bar_d.clone();
+                            let lbl_t = bar_lbl_d.clone();
+                            let undo_t = undo_d.clone();
+                            let gen_t = Rc::clone(&gen_d);
+                            let cnt_t = Rc::clone(&cnt_d);
+                            glib::timeout_add_seconds_local(1, move || {
+                                if gen_t.get() != my_gen {
+                                    return glib::ControlFlow::Break;
+                                }
+                                let rem = cnt_t.get().saturating_sub(1);
+                                cnt_t.set(rem);
+                                if rem == 0 {
+                                    bar_t.set_visible(false);
+                                    undo_t.emit_clicked();
+                                    return glib::ControlFlow::Break;
+                                }
+                                lbl_t.set_text(&format!(
+                                    "Giữ giao diện \"{}\"? Tự quay lại sau {} giây.",
+                                    preset.title(),
+                                    rem
+                                ));
+                                glib::ControlFlow::Continue
+                            });
                             add_toast(
                                 &toast_d,
-                                &format!("Đã áp dụng phong cách \"{}\".", preset.title()),
+                                &format!("Đã áp dụng phong cách \"{}\". Bấm Giữ trong 15 giây để xác nhận.", preset.title()),
                             );
                         }
                         Err(e) => add_toast(&toast_d, &format!("Lỗi áp dụng phong cách: {}", e)),
@@ -2853,6 +3081,20 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("caramos-settings {}", read_caramos_version());
         return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--undo-pending") {
+        let de = DesktopKind::detect();
+        return match undo_pending_if_present(de) {
+            Ok(Some(prof)) => {
+                println!("Đã tự hoàn tác giao diện chưa xác nhận về '{}'.", prof.name);
+                ExitCode::SUCCESS
+            }
+            Ok(None) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Lỗi hoàn tác giao diện đang chờ: {}", e);
+                ExitCode::FAILURE
+            }
+        };
     }
 
     apply_gtk_renderer_guard();

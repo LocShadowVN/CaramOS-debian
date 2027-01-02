@@ -1158,6 +1158,10 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     let _ = fs::remove_file(home.join(".config/caramos/vietnam-everyday.enabled"));
     let _ = fs::remove_file(home.join(".config/caramos/looks-undo.json"));
     let _ = fs::remove_file(home.join(".config/caramos/active-look.json"));
+    let _ = fs::remove_file(home.join(".config/caramos/look/shell-look.css"));
+    let _ = fs::remove_file(home.join(".config/caramos/look/pending.json"));
+    let _ = fs::remove_file(home.join(".config/caramos/look/motion.json"));
+    let _ = fs::remove_file(home.join(".config/caramos/look/auto-dark.json"));
     let _ = fs::remove_file(home.join(".config/gtk-4.0/gtk.css"));
     let _ = fs::remove_file(home.join(".config/gtk-3.0/gtk.css"));
     let _ = run_quiet("dconf", &["reset", "/org/gnome/shell/enabled-extensions"]);

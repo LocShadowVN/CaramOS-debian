@@ -1,85 +1,105 @@
 <p align="center">
-  <img src="assets/CaramOS_logo.png" alt="CaramOS Logo" width="200" />
+  <img src="assets/CaramOS_logo.png" alt="CaramOS Logo" width="180" />
 </p>
 
-<h1 align="center">CaramOS Testing — Debian 13 (Trixie) &amp; 100% Rust Backend</h1>
+<h1 align="center">CaramOS Debian Edition</h1>
 
 <p align="center">
-  Nhánh tái cấu trúc hạ tầng cho <strong>CaramOS (Vietnam Linux Family)</strong>: dựng trực tiếp từ <strong>Debian 13 (Trixie)</strong> với <strong>3 phiên bản chuyên biệt</strong> (Desktop GNOME Wayland, Education XFCE, Server Headless) và <strong>Cargo Workspace 100% Rust</strong> an toàn bộ nhớ (<code>#![forbid(unsafe_code)]</code>).
+  <strong>Linux tiếng Việt gọn nhẹ trên nền Debian 13 (Trixie), với bộ công cụ hệ thống viết thuần bằng Rust.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Testing_(Pre--release)-F59F22?style=for-the-badge" alt="Testing Pre-release" />
+  <img src="https://img.shields.io/badge/Channel-Testing_(Pre--release)-F59F22?style=for-the-badge" alt="Testing" />
   <img src="https://img.shields.io/badge/Base-Debian_13_(Trixie)-A81D33?style=for-the-badge&logo=debian&logoColor=white" alt="Debian 13 Trixie" />
-  <img src="https://img.shields.io/badge/Backend-100%25_Rust-0F172A?style=for-the-badge&logo=rust&logoColor=white" alt="100% Rust" />
-  <img src="https://img.shields.io/badge/Editions-GNOME_Wayland_%7C_XFCE_%7C_Server-1F4F32?style=for-the-badge" alt="3 Editions" />
-  <img src="https://img.shields.io/badge/License-GPLv3-2F7148?style=for-the-badge" alt="GPLv3" />
+  <img src="https://img.shields.io/badge/Core-100%25_Rust-0F172A?style=for-the-badge&logo=rust&logoColor=white" alt="100% Rust" />
+  <img src="https://img.shields.io/badge/Editions-Desktop_%7C_Education_%7C_Server-1F4F32?style=for-the-badge" alt="3 Editions" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-2F7148?style=for-the-badge" alt="GPL-3.0" />
 </p>
 
 > [!NOTE]
-> **Trạng thái hiện tại: Đang trong giai đoạn thử nghiệm (Testing / Pre-release).**
-> Giao diện **GNOME 48 Wayland**, **XFCE Education**, **Server** và các công cụ hệ thống vẫn đang được rà soát, kiểm thử cài đặt thực tế và hoàn thiện. Khuyên dùng trên **máy ảo (QEMU/VirtualBox)** hoặc **Live USB**; chưa khuyến nghị cài làm hệ điều hành chính. Nếu cần bản ổn định để dùng hằng ngày, hãy chọn **CaramOS gốc (VNLF)**.
+> **Dự án đang trong giai đoạn thử nghiệm (Testing / Pre-release).**
+> Nhánh Debian 13 này vẫn đang được kiểm thử cài đặt thực tế trên máy thật và máy ảo (QEMU/KVM cả UEFI lẫn Legacy BIOS). Bạn nên dùng thử trên máy ảo hoặc Live USB trước; nếu cần một bản CaramOS ổn định để làm việc hằng ngày ngay bây giờ, hãy tải **CaramOS gốc** tại [caramos.vietnamlinuxfamily.net](https://caramos.vietnamlinuxfamily.net).
 
 ---
 
-## 1. Ba phiên bản chính
+## Giới thiệu
 
-| Phiên bản (`EDITION`) | Môi trường | Trình cài đặt | Đối tượng & điểm nổi bật |
-|---|---|---|---|
-| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối, **CaramOS Looks (6 phong cách + Hoàn tác + `.caramos-look`)**, **Hành chính – Văn phòng VN 1 chạm** (USB Token PKCS#11/Firefox ESR, chuyển mã TCVN3/VNI ↔ Unicode, mẫu Nghị định 30, máy in Xprinter/POS), **Chuyển dữ liệu từ Windows (chỉ-đọc, phát hiện BitLocker)**, `caramos-settings` & `caramos-task-manager` thuần Rust. |
-| `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: **Đóng băng ổ đĩa (`caramos-freeze` overlayfs)**, **Cài đặt đồng loạt qua mạng LAN (`caramos-netboot` Proxy-DHCP)**, **CaramOS Looks**, **Veyon (cài 1 chạm trong App Center để giữ RAM nhẹ)**, *Khôi phục giao diện CaramOS* và chuyển đổi nhanh *Tiếng Việt ↔ Tiếng Anh (SGK Tin học)*. |
-| `server` | **Headless Debian 13** (0 gói GUI) | **`caramos-server-install`** (TUI thuần Rust) | Máy chủ & hạ tầng doanh nghiệp: CLI **`caramos-server`**, OpenSSH hardened (tự sinh khóa riêng), UFW, fail2ban, **Cockpit Web UI (`:9090`) + Podman**, WireGuard, Restic, SMART/NVMe và máy chủ phát cài LAN PXE (`caramos-netboot`). |
+**CaramOS Debian Edition** là nhánh phát triển thử nghiệm kế thừa tinh thần của **CaramOS (Vietnam Linux Family)**: mang đến một hệ điều hành Linux dễ tiếp cận cho người Việt — cài xong là có sẵn bộ gõ tiếng Việt, giao diện quen mắt, driver máy in phổ biến và đầy đủ công cụ văn phòng mà không cần tự mày mò dòng lệnh.
+
+Khác với nhánh chính xây trên Linux Mint/Ubuntu, nhánh này dựng trực tiếp từ **Debian 13 (Trixie)**, bỏ toàn bộ script Python rải rác và viết lại toàn bộ ứng dụng cùng công cụ lõi bằng **Rust** (`#![forbid(unsafe_code)]`), tách rõ thành ba phiên bản cho ba nhu cầu khác nhau.
 
 ---
 
-## 2. Điểm nổi bật về trải nghiệm & độ ổn định
+## Ba phiên bản
 
-- **Giao diện đồng bộ 100% CaramOS gốc:** toàn bộ ứng dụng GTK4/libadwaita dùng bảng màu xanh rừng `#1f4f32`, nền giấy kem ấm `#f8f3e9`, thẻ trắng ngà `#fefdf7`, biểu tượng khế vàng `caramos-logo` (`CaramOS_only_icon`) và phông `Be Vietnam Pro`.
-- **Khởi động hoa sen & Cứu hộ tự động:** giao diện boot GRUB2 hoa sen vàng 1920×1080 hỗ trợ Secure Boot (BIOS + UEFI), kèm `caramos-boot-success` tự mở menu cứu hộ 30 giây nếu lần khởi động trước bị lỗi; hỗ trợ thêm **`--bootloader limine`** (UEFI ESP sync & BIOS) kèm hook kernel Rust (`sync-limine`) & tự nhận Windows EFI.
-- **Tối ưu phần cứng cũ & thiết bị ngoại vi:**
-  - Tự chuyển `GSK_RENDERER=cairo` trên máy thiếu GPU phần cứng hoặc RAM ≤ 8.5 GiB để tránh lỗi OpenGL và tiết kiệm RAM.
-  - `caramos-sound-level` bảo vệ mức âm lượng PipeWire cho loa HDMI/USB, tránh nhảy 100% âm lượng khi khởi động.
-  - Terminal Ghostty tự chuyển mượt sang `gnome-console` (`kgx`) hoặc `xfce4-terminal` trên iGPU đời cũ không đủ chuẩn OpenGL (hỗ trợ cả Wayland `eglinfo` & X11 `glxinfo`).
-  - Hỗ trợ máy in USB phổ thông, máy in hóa đơn nhiệt **Xprinter/POS**, **USB Token chữ ký số (CCID/PKCS#11)** & 25 dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
-- **Cập nhật OTA thông minh & Trang web tĩnh:**
-  - Tự tách gói OTA riêng cho từng phiên bản (`/etc/caramos-edition`), kiểm tra SHA-256 nghiêm ngặt và không bao giờ ghi đè chéo giữa các bản.
-  - Mã nguồn trang giới thiệu tĩnh nằm tại `web/site/` và Cổng Báo lỗi tại `web/report-portal/`.
+### 1. Desktop (`EDITION=desktop`) — Máy cá nhân & văn phòng
+Chạy **GNOME 48 Wayland** (tinh giản, bỏ các dịch vụ nền nặng như `gnome-software`, `evolution`, `tracker` ăn RAM) và trình cài đặt **Calamares Qt6**:
+- Thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối, nút Start hình khế tròn xoay nhẹ khi trỏ chuột.
+- **CaramOS Looks:** đổi nhanh giữa 6 phong cách quen thuộc — *CaramOS mới*, *CaramOS cổ điển*, *Windows 11 Fluent*, *macOS Tahoe Liquid Glass* (thanh menu trên, Dock kính nổi, nút cửa sổ đèn giao thông bên trái), *Hyprland Catppuccin* (3 đảo bo 10px, thanh chuyển workspace tương tác, menu vuông monospace) và *Unity*. Mỗi lần đổi đều có bộ đếm xác nhận 15 giây (tự quay về nếu bạn không bấm Giữ) và lịch sử hoàn tác 10 bước.
+- **Hành chính & văn phòng Việt Nam:** bộ gõ **Fcitx5 Lotus** sẵn sau cài; **Âm lịch Việt Nam (1800–2199)** kèm widget *Hôm nay* có hình pha mặt trăng; đủ **8 mẫu văn bản Nghị định 30**; chuyển mã ngoại tuyến **TCVN3 / VNI ↔ Unicode** cho `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.html`, `.txt`; cấu hình **USB Token chữ ký số** (PC/SC + PKCS#11) cho Firefox ESR.
+- **Chuyển dữ liệu từ Windows:** gắn phân vùng Windows ở chế độ chỉ-đọc, phát hiện sớm BitLocker / Fast Startup, chép thư mục cá nhân, tệp Zalo, dấu trang trình duyệt và phông chữ an toàn.
+
+### 2. Education (`EDITION=education`) — Máy cấu hình yếu (từ 2 GB RAM) & phòng máy trường học
+Chạy **XFCE 3 cụm đảo nổi** gọn nhẹ, giữ đồng bộ giao diện với bản Desktop:
+- **Đóng băng ổ đĩa (`caramos-freeze`):** dùng `overlayfs` ngay từ `initramfs`; học sinh thao tác thoải mái, khởi động lại là máy về nguyên trạng sạch sẽ.
+- **Cài đồng loạt qua mạng LAN (`caramos-netboot`):** máy chủ Proxy-DHCP + HTTP PXE/iPXE tích hợp sẵn, chỉ cần một máy phát để cài cả phòng máy không phải cắm từng USB.
+- **Chuyển nhanh ngôn ngữ Tiếng Việt ↔ Tiếng Anh** theo nhu cầu dạy học SGK Tin học, hỗ trợ cài **Veyon** 1 chạm trong App Center (không cài sẵn để giữ RAM nhẹ).
+
+### 3. Server (`EDITION=server`) — Máy chủ không giao diện
+Debian 13 tối giản **0 gói đồ họa**, cài đặt qua trình cài TUI thuần Rust (**`caramos-server-install`**) và quản trị bằng **`caramos-server`**:
+- Cấu hình sẵn OpenSSH cứng hóa (tự sinh khóa riêng), tường lửa UFW, `fail2ban`, **Cockpit Web UI (`:9090`)**, Podman, WireGuard, Restic, giám sát SMART/NVMe và phát cài LAN PXE.
 
 ---
 
-## 3. Kiến trúc Cargo Workspace (4 Crates — 100% Rust, không Python)
+## Những chi tiết làm nên trải nghiệm ổn định
 
-| Crate | Binary (`/usr/local/bin/`) | Vai trò chính |
+- **Tự thích ứng với máy cũ & phần cứng đa dạng:**
+  - Tự chuyển sang `GSK_RENDERER=cairo` trên máy thiếu GPU phần cứng hoặc bộ nhớ thấp để tránh lỗi OpenGL và tiết kiệm RAM.
+  - Tự điều chỉnh mức hiệu ứng chuyển động (`Tự động / Đầy đủ / Nhẹ / Tắt`) theo driver GPU, số luồng CPU và dung lượng RAM.
+  - Tự đổi Sáng/Tối theo giờ mặt trời mọc–lặn tại Việt Nam (UTC+7) hoặc khung giờ bạn tự đặt.
+  - `caramos-sound-level` giữ âm lượng loa HDMI/USB ở mức an toàn mỗi khi khởi động; Terminal tự lùi về `gnome-console` hoặc `xfce4-terminal` trên iGPU đời cũ.
+- **Hỗ trợ máy in thực tế tại Việt Nam:** nhận diện máy in USB phổ thông, máy in hóa đơn nhiệt **Xprinter/POS**, 25 dòng **Canon CAPT** (bao gồm **LBP2900 / LBP3000** mã nguồn mở), kèm kiểm tra hàng đợi in CUPS.
+- **Khởi động & cập nhật an toàn:** giao diện GRUB2 hoa sen hỗ trợ Secure Boot (BIOS + UEFI), có `caramos-boot-success` tự mở menu cứu hộ 30 giây nếu lần khởi động trước gặp lỗi; hỗ trợ tùy chọn `--bootloader limine`. Gói cập nhật OTA tách riêng theo từng phiên bản (`/etc/caramos-edition`), kiểm tra SHA-256 trước khi áp dụng, và App Center hỗ trợ xuất/nhập danh sách ứng dụng `.caramos-apps` giữa các máy.
+
+---
+
+## Cấu trúc mã nguồn (Cargo Workspace — 4 Crates)
+
+Toàn bộ công cụ hệ thống và ứng dụng nằm trong một Cargo workspace duy nhất, không phụ thuộc Python:
+
+| Crate | Binary cài đặt | Nhiệm vụ |
 |---|---|---|
-| `crates/caramos-ctl` | `caramos-ctl`<br>`caramos-server-install`<br>`caramos-server`<br>`caramos-netboot` | Điều phối `mmdebstrap` đa phiên bản (`--edition`, `--bootloader grub\|limine`), trình cài TUI Server, CLI quản trị máy chủ `caramos-server` và máy chủ phát cài LAN PXE/iPXE Proxy-DHCP + HTTP thuần Rust. |
-| `crates/caramos-ui` | `caramos-ui` | Dựng overlay thương hiệu GRUB/Limine/Plymouth/Calamares, điều khiển đa DE (GNOME/XFCE/Server), vòng đời Live/Post-Install, `boot-success`, `sound-level-guard`, `sync-limine`, `daily-wallpaper`, `restore-look`, `education-lang` và OTA CLI. |
-| `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help`<br>`caramos-task-manager`<br>`caramos-settings`<br>`caramos-freeze`<br>`caramos-netboot-gui` | 8 ứng dụng GTK4 + libadwaita thuần Rust: App Center (kèm cài `.deb` đồ họa & Quản lý gói APT/Flatpak), Kiểm tra Driver/máy in, Trung tâm cập nhật OTA, Góp ý & Hỗ trợ, Trình quản lý tác vụ, Trung tâm Tùy biến & Phân tích ổ đĩa (`caramos-settings` thay `gnome-tweaks` & `baobab`), Đóng băng ổ đĩa phòng máy (`overlayfs`) và Giao diện phát cài qua mạng LAN. |
-| `crates/caramos-capt` | `caramos-capt` *(công cụ dev/test)* | Thay thế hoàn toàn các script Python cũ cho `printer-driver-captdriver`: giả lập máy in USB/IP Canon LBP2900 (CAPT + Hi-SCoA), khớp PPD IEEE 1284 và theo dõi upstream. |
+| `crates/caramos-ctl` | `caramos-ctl`, `caramos-server-install`, `caramos-server`, `caramos-netboot` | Dựng ảnh ISO đa phiên bản qua `mmdebstrap` (`grub` / `limine`), trình cài TUI Server, CLI quản trị máy chủ và máy chủ phát cài LAN PXE/iPXE. |
+| `crates/caramos-ui` | `caramos-ui` | Đóng gói tài nguyên nhận diện (GRUB, Limine, Plymouth, Calamares), áp giao diện GNOME/XFCE, quản lý vòng đời Live/Post-Install, cứu hộ boot, bảo vệ âm lượng, hình nền động và OTA CLI. |
+| `crates/caramos-desktop` | `caramos-app-center`, `caramos-settings`, `caramos-driver-check`, `caramos-update-center`, `caramos-help`, `caramos-task-manager`, `caramos-freeze`, `caramos-netboot-gui` | 8 ứng dụng GTK4 + libadwaita thuần Rust: App Center (cài `.deb`, APT, Flatpak, `.caramos-apps`, tìm nhanh `Alt+Space`), Trung tâm Tùy biến & CaramOS Looks, Kiểm tra Driver & Máy in, Cập nhật OTA, Góp ý & Hỗ trợ, Quản lý tác vụ, Đóng băng ổ đĩa và Giao diện phát cài LAN. |
+| `crates/caramos-capt` | `caramos-capt` *(dev/test)* | Bộ giả lập USB/IP Canon LBP2900 (giao thức CAPT + Hi-SCoA), khớp PPD IEEE 1284 và theo dõi upstream cho `printer-driver-captdriver`. |
+
+Trang giới thiệu tĩnh nằm tại `web/site/` và cổng gửi báo lỗi không cần tài khoản GitHub nằm tại `web/report-portal/`.
 
 ---
 
-## 4. Biên dịch & kiểm thử cục bộ
+## Dựng và kiểm thử
 
 ```bash
-# Kiểm tra Clippy nghiêm ngặt + chạy toàn bộ Unit Test + biên dịch toàn bộ binary release
+# Kiểm tra định dạng, Clippy nghiêm ngặt, chạy toàn bộ kiểm thử và biên dịch release
 make all
 
-# Kiểm thử dry-run đủ cả 3 phiên bản + Limine
+# Kiểm thử dry-run đủ cả 3 phiên bản (Desktop, Education, Server) và Limine
 make dry-run-all
 
-# Dựng ISO cho từng phiên bản (EDITION=desktop|education|server, BOOTLOADER=grub|limine)
+# Dựng ảnh ISO (EDITION=desktop|education|server, BOOTLOADER=grub|limine)
 make build EDITION=desktop
 make build EDITION=education
 make build EDITION=server
 make build EDITION=desktop BOOTLOADER=limine LIMINE_DIR=/path/to/limine
 ```
 
-Ảnh ISO xuất tại `./build/CaramOS-<VERSION>-<EDITION>-debian-trixie-amd64.iso` kèm tệp kiểm tổng `.sha256`. Các bản phát hành mới nhất xem tại mục [Releases](../../releases).
+Ảnh ISO đầu ra nằm tại `./build/CaramOS-<VERSION>-<EDITION>-debian-trixie-amd64.iso` kèm tệp kiểm tổng `.sha256`. Các bản dựng thử nghiệm mới nhất được đăng tại mục [Releases](../../releases).
 
 ---
 
-## 5. Đóng góp, Ghi nhận & Giấy phép
+## Đóng góp, ghi nhận & giấy phép
 
-- Hướng dẫn phát triển & tiêu chuẩn mã nguồn Rust: xem [CONTRIBUTING.md](CONTRIBUTING.md).
+- Quy chuẩn mã nguồn Rust và hướng dẫn gửi PR xem trong [CONTRIBUTING.md](CONTRIBUTING.md).
 - Dự án gốc: **CaramOS — Vietnam Linux Family (VNLF)** ([caramos.vietnamlinuxfamily.net](https://caramos.vietnamlinuxfamily.net)).
-- Phân phối theo giấy phép **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+- Phát hành theo giấy phép **GNU General Public License v3.0** ([LICENSE](LICENSE)).

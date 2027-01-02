@@ -495,6 +495,75 @@ pub fn is_valid_font_magic(bytes: &[u8]) -> bool {
     matches!(head, [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf")
 }
 
+/// Bộ lọc bản quyền phông chữ lõi Microsoft Windows (khớp `MICROSOFT_FONT_FILES` CaramOS gốc).
+/// Khi chuyển phông từ ổ Windows sang Linux, bỏ qua phông độc quyền của Microsoft để giữ tuân thủ bản quyền,
+/// chỉ mang sang phông chữ người dùng tự cài thêm (như phông thiết kế, phông .Vn/VNI, Google Fonts...).
+pub fn is_microsoft_copyrighted_font(file_name: &str) -> bool {
+    let lower = file_name.trim().to_ascii_lowercase();
+    let stem = lower
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(lower.as_str());
+    const MS_CORE_PREFIXES: &[&str] = &[
+        "arial",
+        "bahnschrift",
+        "calibri",
+        "cambria",
+        "candara",
+        "comic",
+        "consola",
+        "constan",
+        "corbel",
+        "cour",
+        "ebrima",
+        "framd",
+        "gabriola",
+        "gadugi",
+        "georgia",
+        "himalaya",
+        "impact",
+        "inkfree",
+        "javatext",
+        "leela",
+        "lucon",
+        "l_10646",
+        "malgun",
+        "marlett",
+        "micross",
+        "mingliu",
+        "mmrtext",
+        "monbaiti",
+        "msgothic",
+        "msjh",
+        "msyh",
+        "msyi",
+        "mvboli",
+        "myanmar",
+        "nirmala",
+        "ntailu",
+        "pala",
+        "phagspa",
+        "segmdl2",
+        "segoe",
+        "simfang",
+        "simhei",
+        "simkai",
+        "simsun",
+        "sitka",
+        "sylfaen",
+        "symbol",
+        "tahoma",
+        "taile",
+        "times",
+        "trebuc",
+        "verdana",
+        "webdings",
+        "wingding",
+        "yugoth",
+    ];
+    MS_CORE_PREFIXES.iter().any(|p| stem.starts_with(p))
+}
+
 fn is_font_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

@@ -167,6 +167,7 @@ fn looks_engine_2500_matrix() -> Result<(), String> {
             buttons_left: i.is_multiple_of(2),
             hot_corners: i % 5 == 1,
             show_desktop_icons: i % 2 == 1,
+            ..preset_profile(LookPresetId::CaramOs, false)
         };
         let res = validate_look_profile(&p);
         if bad_schema || bad_name || bad_hex {
